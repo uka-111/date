@@ -1,20 +1,99 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { PartnerId } from '../../src/domain/models';
+import type { Invitation, PartnerId } from '../../src/domain/models';
 import type { BookingSnapshot } from '../../src/app/bookingSnapshot';
 import type { DateBookingRepository } from '../../src/app/bookingRepository';
 import type { PhotoRepository } from '../../src/storage/photoRepository';
 import { getSupabaseBrowserRuntime } from '../../src/lib/supabaseClient';
 import { createSupabaseBookingRepository } from '../../src/storage/supabaseBookingRepository';
 import { createSupabasePhotoRepository } from '../../src/storage/supabasePhotoRepository';
+import { createPhotoRepository } from '../../src/storage/photoRepository';
 
 export type CloudSnapshotState =
   | { status: 'loading' }
   | { status: 'signed_out' }
   | { status: 'unpaired' }
-  | { status: 'ready'; snapshot: BookingSnapshot; identity: PartnerId; repository: DateBookingRepository; photoRepository: PhotoRepository }
+  | {
+      status: 'ready';
+      snapshot: BookingSnapshot;
+      identity: PartnerId;
+      displayName: string;
+      email: string;
+      partnerName: string;
+      repository: DateBookingRepository;
+      photoRepository: PhotoRepository;
+    }
   | { status: 'unavailable' };
 
+const notificationPreviewSnapshot: BookingSnapshot = {
+  availability: [],
+  dailyNotes: [],
+  viewPreference: 'month',
+  invitations: ([
+    ['preview-invitation-1', '2026-09-18', '周末散步', 'pending'],
+    ['preview-invitation-2', '2026-09-20', '一起吃晚餐', 'confirmed'],
+    ['preview-invitation-3', '2026-09-21', '看一场电影', 'rejected'],
+    ['preview-invitation-4', '2026-09-22', '公园散步', 'cancelled'],
+    ['preview-invitation-5', '2026-09-23', '去看展览', 'adjustment_pending'],
+    ['preview-invitation-6', '2026-09-24', '逛书店', 'pending'],
+    ['preview-invitation-7', '2026-09-25', '喝咖啡', 'confirmed'],
+  ] as [string, string, string, Invitation['status']][]).map(([id, date, activity, status], index) => {
+    const createdAt = new Date(Date.now() - index * 60_000).toISOString();
+    return {
+      id,
+      senderId: 'her',
+      recipientId: 'him',
+      date,
+      periods: ['evening'],
+      activity: [activity],
+      note: '',
+      status,
+      createdAt,
+      updatedAt: createdAt,
+      history: [{ id: `${id}-created`, actorId: 'her', action: 'created', createdAt }],
+    };
+  }),
+  notifications: Array.from({ length: 7 }, (_, index) => ({
+    id: `preview-notification-${index + 1}`,
+    recipientId: 'him',
+    invitationId: `preview-invitation-${index + 1}`,
+    kind: index === 4 ? 'adjusted' : index === 1 || index === 6 ? 'confirmed' : 'created',
+    createdAt: new Date(Date.now() - index * 60_000).toISOString(),
+    readAt: null,
+  })),
+};
+
+const notificationPreviewRepository: DateBookingRepository = {
+  load: async () => notificationPreviewSnapshot,
+  saveAvailability: async () => undefined,
+  createInvitation: async () => 'preview-invitation-new',
+  respondToInvitation: async () => undefined,
+  markNotificationRead: async (id) => {
+    notificationPreviewSnapshot.notifications = notificationPreviewSnapshot.notifications.map((item) =>
+      item.id === id ? { ...item, readAt: new Date().toISOString() } : item,
+    );
+  },
+  saveDailyNote: async () => undefined,
+  deleteDailyNote: async () => undefined,
+  saveViewPreference: async (viewPreference) => {
+    notificationPreviewSnapshot.viewPreference = viewPreference;
+  },
+  subscribe: () => () => undefined,
+};
+
 async function loadCloudSnapshot(): Promise<Exclude<CloudSnapshotState, { status: 'loading' }>> {
+  if (new URLSearchParams(window.location.search).get('preview') === 'notifications') {
+    return {
+      status: 'ready',
+      snapshot: notificationPreviewSnapshot,
+      identity: 'him',
+      displayName: '小雨',
+      email: 'preview@example.com',
+      partnerName: '林林',
+      repository: notificationPreviewRepository,
+      photoRepository: createPhotoRepository('rebuild-notification-preview'),
+    };
+  }
+
   try {
     const { client } = getSupabaseBrowserRuntime();
     const sessionResponse = await client.auth.getSession();
@@ -31,6 +110,20 @@ async function loadCloudSnapshot(): Promise<Exclude<CloudSnapshotState, { status
     if (membershipResponse.error) return { status: 'unavailable' };
     if (!membershipResponse.data) return { status: 'unpaired' };
 
+    const memberCountResponse = await client
+      .from('couple_members')
+      .select('user_id', { count: 'exact', head: true })
+      .eq('couple_id', membershipResponse.data.couple_id)
+      .is('left_at', null);
+    if (memberCountResponse.error) return { status: 'unavailable' };
+    if (memberCountResponse.count !== 2) return { status: 'unpaired' };
+
+    const profilesResponse = await client.rpc('get_current_couple_profiles');
+    if (profilesResponse.error) return { status: 'unavailable' };
+    const currentProfile = profilesResponse.data.find((profile) => profile.user_id === user.id);
+    const partnerProfile = profilesResponse.data.find((profile) => profile.user_id !== user.id);
+    if (!currentProfile) return { status: 'unavailable' };
+
     const repository = createSupabaseBookingRepository(
       client,
       membershipResponse.data.couple_id,
@@ -41,8 +134,18 @@ async function loadCloudSnapshot(): Promise<Exclude<CloudSnapshotState, { status
       membershipResponse.data.couple_id,
       user.id,
     );
+    void photoRepository.listAll?.();
     const snapshot = await repository.load();
-    return { status: 'ready', snapshot, identity: membershipResponse.data.identity, repository, photoRepository };
+    return {
+      status: 'ready',
+      snapshot,
+      identity: membershipResponse.data.identity,
+      displayName: currentProfile.display_name,
+      email: user.email ?? '',
+      partnerName: partnerProfile?.display_name ?? '对方',
+      repository,
+      photoRepository,
+    };
   } catch {
     return { status: 'unavailable' };
   }

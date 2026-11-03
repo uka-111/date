@@ -502,6 +502,14 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
+      get_current_couple_profiles: {
+        Args: never
+        Returns: {
+          user_id: string
+          identity: Database["public"]["Enums"]["partner_identity"]
+          display_name: string
+        }[]
+      }
       create_pairing_invite: {
         Args: { p_identity: Database["public"]["Enums"]["partner_identity"] }
         Returns: {

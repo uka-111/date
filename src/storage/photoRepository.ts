@@ -22,10 +22,12 @@ export interface PhotoInput {
 
 export interface PhotoRepository {
   list(date: string, ownerId?: PartnerId): Promise<PhotoRecord[]>;
+  listAll?(): Promise<PhotoRecord[]>;
   add(input: PhotoInput): Promise<PhotoRecord>;
   updateTitle(id: string, title: string): Promise<void>;
   delete(id: string): Promise<void>;
   count(date: string): Promise<number>;
+  countAll?(): Promise<number>;
 }
 
 export const MAX_LOCAL_PHOTOS_PER_DAY = 30;
@@ -85,5 +87,10 @@ export function createPhotoRepository(
   }
 
   async function count(date: string) { return (await list(date)).length; }
-  return { list, add, updateTitle, delete: remove, count };
+  async function listAll() {
+    if (!useIndexedDb) return [...memory.values()].sort((a, b) => a.date.localeCompare(b.date) || a.order - b.order);
+    return request<PhotoRecord[]>('photos', 'readonly', (store) => store.getAll());
+  }
+  async function countAll() { return useIndexedDb ? (await request<PhotoRecord[]>('photos', 'readonly', (store) => store.getAll())).length : memory.size; }
+  return { list, listAll, add, updateTitle, delete: remove, count, countAll };
 }

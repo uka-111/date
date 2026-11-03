@@ -20,6 +20,15 @@ export type InvitationResponse =
     }
   | { type: 'accept-adjustment' };
 
+export function canRespondToInvitation(
+  invitation: Invitation,
+  actorId: PartnerId,
+): boolean {
+  if (invitation.status === 'pending') return actorId === invitation.recipientId;
+  if (invitation.status === 'adjustment_pending') return actorId === invitation.senderId;
+  return false;
+}
+
 function assertTransitionAllowed(
   invitation: Invitation,
   actorId: PartnerId,

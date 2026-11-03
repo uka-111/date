@@ -1,9 +1,14 @@
-type DateMark = 'confirmed' | 'pending' | 'him' | 'her' | 'memory';
+type DateMark = 'confirmed' | 'pending' | 'him' | 'her' | 'memory' | 'memory-mine' | 'memory-partner';
 
 export type CalendarMark = {
   label: string;
   marks: DateMark[];
   primary?: DateMark;
+};
+
+export type CalendarMemorySources = {
+  mine: { notes: Record<string, string>; photos: Record<string, string[]> };
+  partner: { notes: Record<string, string>; photos: Record<string, string[]> };
 };
 
 export type ArrangementView = {
@@ -72,10 +77,8 @@ export function createRecordsViewModel(
 
 export function createCalendarMarks(
   base: Record<string, CalendarMark>,
-  arrangements: Record<string, ArrangementView>,
   availability: Record<string, string>,
-  notes: Record<string, string>,
-  photos: Record<string, string[]>,
+  memories: CalendarMemorySources,
 ): Record<string, CalendarMark> {
   const result = { ...base };
   const addMark = (date: string, mark: CalendarMark) => {
@@ -87,17 +90,17 @@ export function createCalendarMarks(
     };
   };
 
-  Object.entries(arrangements).forEach(([date, value]) => {
-    if (value.activity !== '尚未创建安排') addMark(date, { label: '', marks: ['memory'] });
-  });
   Object.entries(availability).forEach(([date, value]) => {
     if (value) addMark(date, { label: value, marks: ['her'] });
   });
-  Object.entries(notes).forEach(([date, value]) => {
-    if (value.trim()) addMark(date, { label: '', marks: ['memory'] });
-  });
-  Object.entries(photos).forEach(([date, items]) => {
-    if (items.length > 0) addMark(date, { label: '', marks: ['memory'] });
+  (['mine', 'partner'] as const).forEach((owner) => {
+    const mark: DateMark = owner === 'mine' ? 'memory-mine' : 'memory-partner';
+    Object.entries(memories[owner].notes).forEach(([date, value]) => {
+      if (value.trim()) addMark(date, { label: '', marks: [mark] });
+    });
+    Object.entries(memories[owner].photos).forEach(([date, items]) => {
+      if (items.length > 0) addMark(date, { label: '', marks: [mark] });
+    });
   });
 
   return result;
