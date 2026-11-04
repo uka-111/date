@@ -25,7 +25,8 @@ export function NotificationItems({ notifications, invitations, actorId, onOpen 
         : invitation.status === 'cancelled' ? '这份安排已取消'
         : canRespondToInvitation(invitation, actorId) ? '有一项安排需要你处理'
         : '等待对方回应';
-      return <button type="button" className="notice-item" data-pressed={pressedId === notification.id}
+      const pressed = pressedId === notification.id;
+      return <button type="button" className={`notice-item${pressed ? ' notice-item--pressed' : ''}`} data-pressed={pressed}
         key={notification.id}
         onPointerDown={() => setPressedId(notification.id)}
         onPointerUp={() => setPressedId(null)}
