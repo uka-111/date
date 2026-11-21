@@ -191,6 +191,29 @@ function Icon({ name }: { name: 'calendar' | 'invite' | 'plans' | 'me' | 'bell' 
 
 type AuthView = 'login' | 'register';
 type AuthFlow = 'login' | 'forgot' | 'recovery';
+type AuthStartupState = 'auth' | 'workspace';
+
+function hasAuthCallbackInUrl() {
+  const query = new URLSearchParams(window.location.search);
+  const fragment = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+  return query.has('code')
+    || query.has('type')
+    || query.has('error')
+    || query.has('error_description')
+    || fragment.has('type')
+    || fragment.has('access_token')
+    || fragment.has('error')
+    || fragment.has('error_description');
+}
+
+function clearRememberedLogin() {
+  try {
+    window.localStorage.removeItem('quietly-kept-remember-login');
+    window.localStorage.removeItem('quietly-kept-remembered-email');
+  } catch {
+    // Storage may be unavailable in restricted browser contexts.
+  }
+}
 
 function EyeIcon() {
   return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M2.5 12s3.5-5 9.5-5 9.5 5 9.5 5-3.5 5-9.5 5-9.5-5-9.5-5Z" /><circle cx="12" cy="12" r="2.2" /></svg>;
@@ -294,17 +317,12 @@ function AuthScreen({ view, onViewChange, onLoginSuccess }: {
   const [registerPending, setRegisterPending] = useState(false);
   const [resetPending, setResetPending] = useState(false);
   const [recoveryPending, setRecoveryPending] = useState(false);
-  const onLoginSuccessRef = useRef(onLoginSuccess);
   const passwordRecoveryRef = useRef(false);
 
-  onLoginSuccessRef.current = onLoginSuccess;
-
   useEffect(() => {
-    let active = true;
     let unsubscribe: () => void = () => undefined;
     const query = new URLSearchParams(window.location.search);
     const fragment = new URLSearchParams(window.location.hash.replace(/^#/, ''));
-    const isAuthCallback = query.has('code') || query.has('type') || fragment.has('type') || fragment.has('access_token');
     const callbackError = query.get('error_description') ?? fragment.get('error_description');
 
     if (callbackError) {
@@ -327,23 +345,15 @@ function AuthScreen({ view, onViewChange, onLoginSuccess }: {
       });
       unsubscribe = () => data.subscription.unsubscribe();
 
-      const rememberedEmail = window.localStorage.getItem('quietly-kept-remembered-email');
       const shouldRemember = window.localStorage.getItem('quietly-kept-remember-login') === 'true';
       if (shouldRemember) {
         setRememberLogin(true);
-        if (rememberedEmail) setLoginValues((current) => ({ ...current, email: rememberedEmail }));
-        if (!isAuthCallback) {
-          void client.auth.getSession().then(({ data: sessionData }) => {
-            if (active && sessionData.session && !passwordRecoveryRef.current) onLoginSuccessRef.current();
-          });
-        }
       }
     } catch {
       // Auth actions surface configuration errors when submitted.
     }
 
     return () => {
-      active = false;
       unsubscribe();
     };
   }, []);
@@ -393,10 +403,9 @@ function AuthScreen({ view, onViewChange, onLoginSuccess }: {
       }
       if (rememberLogin) {
         window.localStorage.setItem('quietly-kept-remember-login', 'true');
-        window.localStorage.setItem('quietly-kept-remembered-email', loginValues.email.trim());
-      } else {
-        window.localStorage.removeItem('quietly-kept-remember-login');
         window.localStorage.removeItem('quietly-kept-remembered-email');
+      } else {
+        clearRememberedLogin();
       }
       onLoginSuccess();
     } catch (error) {
@@ -575,7 +584,7 @@ function AuthScreen({ view, onViewChange, onLoginSuccess }: {
               <div className="auth-field"><label htmlFor="auth-login-email">邮箱</label><input className="auth-input" id="auth-login-email" type="email" autoComplete="email" placeholder="请输入邮箱地址" value={loginValues.email} onChange={(event) => loginUpdate('email', event.target.value)} /><p className="auth-field-error">{errors.email}</p></div>
               <div className="auth-field"><PasswordField id="auth-login-password" label="密码" value={loginValues.password} onChange={(value) => loginUpdate('password', value)} placeholder="请输入密码" autocomplete="current-password" /><p className="auth-field-error">{errors.password}</p></div>
               <div className="auth-form-row"><button className="auth-text-link" type="button" onClick={() => { setErrors({}); setFeedback(''); setFeedbackError(false); setAuthFlow('forgot'); }}>忘记密码？</button></div>
-              <label className="auth-remember-option"><input type="checkbox" checked={rememberLogin} onChange={(event) => { setRememberLogin(event.target.checked); if (!event.target.checked) { window.localStorage.removeItem('quietly-kept-remember-login'); window.localStorage.removeItem('quietly-kept-remembered-email'); } }} /><span>记住登录状态</span></label>
+              <label className="auth-remember-option"><input type="checkbox" checked={rememberLogin} onChange={(event) => { setRememberLogin(event.target.checked); if (!event.target.checked) clearRememberedLogin(); }} /><span>保持登录，下次自动进入</span></label>
               <button className="auth-primary-button" type="submit" disabled={loginPending}>{loginPending ? '登录中…' : '登录'}</button>
               <p className={`auth-feedback ${feedbackError ? 'error' : ''}`} role={feedbackError ? 'alert' : 'status'}>{feedback}</p>
             </form>
@@ -872,13 +881,19 @@ export function PairingPage({
   );
 }
 
-function WorkspaceApp({ onSignOut }: { onSignOut: () => Promise<void> }) {
+function WorkspaceApp({ onSignOut, onSessionMissing }: {
+  onSignOut: () => Promise<void>;
+  onSessionMissing: () => void;
+}) {
   const { state: cloud, refresh: refreshCloud } = useCloudSnapshot();
   const [justUnpaired, setJustUnpaired] = useState(false);
 
-  if (cloud.status === 'loading') return <main className="session-state"><p>正在恢复共享空间...</p></main>;
-  if (cloud.status === 'signed_out') return <main className="session-state"><p>登录状态已失效，请重新登录。</p><button type="button" onClick={() => void onSignOut()}>返回登录</button></main>;
-  if (cloud.status === 'unavailable') return <main className="session-state"><p role="alert">暂时无法加载共享空间，请稍后重试。</p><button type="button" onClick={() => void refreshCloud()}>重试</button></main>;
+  useEffect(() => {
+    if (cloud.status === 'signed_out') onSessionMissing();
+  }, [cloud.status, onSessionMissing]);
+
+  if (cloud.status === 'loading' || cloud.status === 'signed_out') return <WorkspaceLoadingShell />;
+  if (cloud.status === 'unavailable') return <main className="session-state"><div className="session-state-content"><p role="alert">暂时无法加载共享空间，请稍后重试。</p><button className="pairing-primary-button" type="button" onClick={() => void refreshCloud()}>重试</button></div></main>;
   if (cloud.status === 'unpaired') {
     return <PairingPage justUnpaired={justUnpaired} onRefresh={refreshCloud} onSignOut={onSignOut} />;
   }
@@ -890,6 +905,47 @@ function WorkspaceApp({ onSignOut }: { onSignOut: () => Promise<void> }) {
       onSignOut={onSignOut}
       onUnpaired={() => setJustUnpaired(true)}
     />
+  );
+}
+
+function WorkspaceLoadingShell() {
+  return (
+    <div className="app-shell workspace-loading-shell" aria-busy="true">
+      <aside className="sidebar" aria-hidden="true">
+        <a className="brand" href="#calendar" tabIndex={-1}><img className="brand-mark-image" src="/assets/brand-mark-warm-v1.png" alt="" /><img className="brand-wordmark-image" src="/assets/brand-wordmark-warm-hd.png" alt="" /></a>
+        <nav className="sidebar-nav">
+          {['日历', '邀请', '安排', '我的'].map((label, index) => <span className={`nav-item${index === 0 ? ' active' : ''}`} key={label}><i className="workspace-loading-nav-icon" />{label}</span>)}
+        </nav>
+        <p className="sidebar-note">把时间留给我们，也把已经发生的好事留在这里。</p>
+      </aside>
+      <div className="main-area">
+        <header className="topbar" aria-hidden="true">
+          <a className="mobile-brand brand" href="#calendar" tabIndex={-1}><img className="mobile-brand-mark" src="/assets/mobile-brand-mark-warm-v1.png" alt="" /><img className="mobile-brand-wordmark" src="/assets/brand-wordmark-warm-hd.png" alt="" /></a>
+          <span className="workspace-loading-notice" />
+        </header>
+        <main className="workspace" id="calendar" aria-label="共享空间" aria-busy="true">
+          <header className="workspace-heading calendar-heading">
+            <div className="type-lockup">
+              <p className="calendar-kicker type-lockup-support">你们的共享空间</p>
+              <h1 className="type-lockup-title calendar-wordmark">把时间留给我们</h1>
+              <p className="workspace-copy type-lockup-copy calendar-copy">一起安排下一次见面，也记下已经发生的好事。</p>
+            </div>
+            <span className="workspace-loading-status" aria-hidden="true" />
+          </header>
+          <div className="workspace-grid workspace-loading-grid" aria-hidden="true">
+            <section className="calendar-section workspace-loading-calendar">
+              <div className="workspace-loading-toolbar"><span /><i /><span /></div>
+              <div className="workspace-loading-legend"><i /><i /><i /><i /></div>
+              <div className="workspace-loading-days">{Array.from({ length: 42 }, (_, index) => <i key={index} />)}</div>
+            </section>
+            <aside className="upcoming-section workspace-loading-upcoming">
+              <i /><span /><span /><span /><span />
+            </aside>
+          </div>
+        </main>
+      </div>
+      <span className="visually-hidden" role="status">正在载入共享空间</span>
+    </div>
   );
 }
 
@@ -1740,19 +1796,36 @@ function PairedWorkspaceApp({
 
 export function App() {
   const [authView, setAuthView] = useState<AuthView>('login');
-  const [enteredWorkspace, setEnteredWorkspace] = useState(
-    () => new URLSearchParams(window.location.search).get('preview') === 'notifications',
-  );
+  const [startupState, setStartupState] = useState<AuthStartupState>(() => {
+    if (new URLSearchParams(window.location.search).get('preview') === 'notifications') return 'workspace';
+    try {
+      window.localStorage.removeItem('quietly-kept-remembered-email');
+    } catch {
+      // Storage may be unavailable in restricted browser contexts.
+    }
+    if (hasAuthCallbackInUrl()) return 'auth';
+    try {
+      return window.localStorage.getItem('quietly-kept-remember-login') === 'true' ? 'workspace' : 'auth';
+    } catch {
+      return 'auth';
+    }
+  });
+
   const enterWorkspace = () => {
     window.scrollTo(0, 0);
-    setEnteredWorkspace(true);
+    setStartupState('workspace');
+  };
+  const returnToLogin = () => {
+    clearRememberedLogin();
+    setStartupState('auth');
   };
   const signOut = async () => {
     const { error } = await getSupabaseBrowserRuntime().client.auth.signOut({ scope: 'local' });
     if (error) throw error;
-    setEnteredWorkspace(false);
+    clearRememberedLogin();
+    setStartupState('auth');
   };
-  if (enteredWorkspace) return <WorkspaceApp onSignOut={signOut} />;
+  if (startupState === 'workspace') return <WorkspaceApp onSignOut={signOut} onSessionMissing={returnToLogin} />;
   return <AuthScreen view={authView} onViewChange={setAuthView} onLoginSuccess={enterWorkspace} />;
 }
 

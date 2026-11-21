@@ -27,8 +27,9 @@ export function createSupabaseBookingRepository(
   client: SupabaseClient<Database>,
   coupleId: string,
   userId: string,
+  initialIdentities?: Map<string, PartnerId>,
 ): DateBookingRepository {
-  let identities: Map<string, PartnerId> | null = null;
+  let identities: Map<string, PartnerId> | null = initialIdentities ?? null;
 
   async function loadIdentities() {
     const memberships = dataOrThrow(await client

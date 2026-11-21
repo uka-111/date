@@ -80,6 +80,12 @@ const notificationPreviewRepository: DateBookingRepository = {
   subscribe: () => () => undefined,
 };
 
+function isMissingCoupleContextFunction(error: { code: string; message: string }) {
+  return error.code === 'PGRST202'
+    || error.code === '42883'
+    || (/get_current_couple_context/i.test(error.message) && /schema cache|not found|does not exist/i.test(error.message));
+}
+
 async function loadCloudSnapshot(): Promise<Exclude<CloudSnapshotState, { status: 'loading' }>> {
   if (new URLSearchParams(window.location.search).get('preview') === 'notifications') {
     return {
@@ -101,37 +107,72 @@ async function loadCloudSnapshot(): Promise<Exclude<CloudSnapshotState, { status
     const user = sessionResponse.data.session?.user;
     if (!user) return { status: 'signed_out' };
 
-    const membershipResponse = await client
-      .from('couple_members')
-      .select('couple_id, identity')
-      .eq('user_id', user.id)
-      .is('left_at', null)
-      .maybeSingle();
-    if (membershipResponse.error) return { status: 'unavailable' };
-    if (!membershipResponse.data) return { status: 'unpaired' };
+    const contextResponse = await client.rpc('get_current_couple_context');
+    let coupleId: string;
+    let identity: PartnerId;
+    let displayName: string;
+    let partnerName = '对方';
+    let identities: Map<string, PartnerId> | undefined;
 
-    const memberCountResponse = await client
-      .from('couple_members')
-      .select('user_id', { count: 'exact', head: true })
-      .eq('couple_id', membershipResponse.data.couple_id)
-      .is('left_at', null);
-    if (memberCountResponse.error) return { status: 'unavailable' };
-    if (memberCountResponse.count !== 2) return { status: 'unpaired' };
+    if (contextResponse.error) {
+      if (!isMissingCoupleContextFunction(contextResponse.error)) return { status: 'unavailable' };
 
-    const profilesResponse = await client.rpc('get_current_couple_profiles');
-    if (profilesResponse.error) return { status: 'unavailable' };
-    const currentProfile = profilesResponse.data.find((profile) => profile.user_id === user.id);
-    const partnerProfile = profilesResponse.data.find((profile) => profile.user_id !== user.id);
-    if (!currentProfile) return { status: 'unavailable' };
+      const [membershipResponse, profilesResponse] = await Promise.all([
+        client
+          .from('couple_members')
+          .select('couple_id, identity')
+          .eq('user_id', user.id)
+          .is('left_at', null)
+          .maybeSingle(),
+        client.rpc('get_current_couple_profiles'),
+      ]);
+      if (membershipResponse.error) return { status: 'unavailable' };
+      if (!membershipResponse.data) return { status: 'unpaired' };
+
+      const memberCountResponse = await client
+        .from('couple_members')
+        .select('user_id', { count: 'exact', head: true })
+        .eq('couple_id', membershipResponse.data.couple_id)
+        .is('left_at', null);
+      if (memberCountResponse.error) return { status: 'unavailable' };
+      if (memberCountResponse.count !== 2) return { status: 'unpaired' };
+      if (profilesResponse.error) return { status: 'unavailable' };
+
+      const currentProfile = profilesResponse.data.find((profile) => profile.user_id === user.id);
+      const partnerProfile = profilesResponse.data.find((profile) => profile.user_id !== user.id);
+      if (!currentProfile) return { status: 'unavailable' };
+      coupleId = membershipResponse.data.couple_id;
+      identity = membershipResponse.data.identity;
+      displayName = currentProfile.display_name;
+      partnerName = partnerProfile?.display_name ?? partnerName;
+      identities = profilesResponse.data.length === 2
+        ? new Map(profilesResponse.data.map((profile) => [profile.user_id, profile.identity]))
+        : undefined;
+    } else {
+      const context = contextResponse.data;
+      if (context.length === 0 || context[0].active_member_count !== 2) return { status: 'unpaired' };
+
+      const currentProfile = context.find((profile) => profile.user_id === user.id);
+      const partnerProfile = context.find((profile) => profile.user_id !== user.id);
+      if (!currentProfile) return { status: 'unavailable' };
+      coupleId = currentProfile.couple_id;
+      identity = currentProfile.identity;
+      displayName = currentProfile.display_name;
+      partnerName = partnerProfile?.display_name ?? partnerName;
+      identities = context.length === 2
+        ? new Map(context.map((profile) => [profile.user_id, profile.identity]))
+        : undefined;
+    }
 
     const repository = createSupabaseBookingRepository(
       client,
-      membershipResponse.data.couple_id,
+      coupleId,
       user.id,
+      identities,
     );
     const photoRepository = createSupabasePhotoRepository(
       client,
-      membershipResponse.data.couple_id,
+      coupleId,
       user.id,
     );
     void photoRepository.listAll?.();
@@ -139,10 +180,10 @@ async function loadCloudSnapshot(): Promise<Exclude<CloudSnapshotState, { status
     return {
       status: 'ready',
       snapshot,
-      identity: membershipResponse.data.identity,
-      displayName: currentProfile.display_name,
+      identity,
+      displayName,
       email: user.email ?? '',
-      partnerName: partnerProfile?.display_name ?? '对方',
+      partnerName,
       repository,
       photoRepository,
     };
