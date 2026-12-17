@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
 import { usePersistentState } from './data';
 import { createCalendarMarks, createRecordsViewModel, type CalendarMark as ViewCalendarMark, type RecordsViewModel } from './viewModel';
 import { useCloudSnapshot } from './cloudBridge';
@@ -98,6 +98,41 @@ const prototypePlanItems = [
   { date: '9月24日 · 星期四 · 下午', title: '去看展览', meta: '地点待补充 · 留下了文字和照片', status: '已结束', tone: 'confirmed' as const, group: 'ended' as const, key: 'prototype-ended-memory', dateKey: '2026-09-24' },
   { date: '9月1日 · 星期二 · 下午', title: '咖啡见面', meta: '南山书店附近 · 这次见面已经结束', status: '已结束', tone: 'confirmed' as const, group: 'ended' as const, key: 'prototype-ended', dateKey: '2026-09-01' },
 ];
+
+// A click restarts its own feedback even while the hover animation is running.
+function acknowledgeClick(target: EventTarget) {
+  if (!(target instanceof Element) || !window.matchMedia?.('(prefers-reduced-motion: no-preference)').matches) return;
+  const button = target.closest('button:enabled:not([aria-disabled="true"])');
+  if (!button || !button.animate) return;
+  if (button.matches('[data-nav="invite"], .invite-actions .primary-button')) {
+    const envelope = button.querySelector('svg');
+    envelope?.getAnimations().find((motion) => motion.id === 'mail-flight')?.cancel();
+    envelope?.animate([
+      { transform: 'none', opacity: 1 },
+      { transform: 'translate(-2px, 3px) rotate(-10deg)', offset: .18 },
+      { transform: 'translate(15px, -14px) rotate(20deg)', opacity: 0, offset: .46 },
+      { transform: 'translate(-9px, 7px) scale(.68)', opacity: 0, offset: .48 },
+      { transform: 'none', opacity: 1 },
+    ], { id: 'mail-flight', duration: 680, easing: 'ease-in-out' });
+    return;
+  }
+  const ring = button.matches('.notification-button, .day, .date-trigger, .scale-buttons button');
+  const arrow = button.matches('.month-title .icon-button, .date-paper header button, .plan-action, .records-date-link');
+  const icon = button.matches('.me-stat, .detail-action, .record-action, .nav-item, .records-add');
+  if (!ring && !arrow && !icon) return;
+  const surface = icon ? button.querySelector('svg') ?? button : button;
+  surface.getAnimations().find((motion) => motion.id === 'click-response')?.cancel();
+  const offset = button.getAttribute('aria-label') === '上个月' ? '-6px' : '6px';
+  const frames = ring ? [
+    { boxShadow: '0 0 0 0 rgba(217,103,85,.45)' },
+    { boxShadow: '0 0 0 10px rgba(217,103,85,0)' },
+  ] : arrow ? [
+    { translate: '0' }, { translate: offset, offset: .3 }, { translate: '0' },
+  ] : [
+    { scale: '1' }, { scale: '.67', offset: .2 }, { scale: '1.18', offset: .55 }, { scale: '1' },
+  ];
+  surface.animate(frames, { id: 'click-response', duration: ring ? 530 : 420, easing: 'ease-out' });
+}
 
 function formatDate(year: number, month: number, day: number) {
   return `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
@@ -971,7 +1006,19 @@ function PairedWorkspaceApp({
   const [selectedDate, setSelectedDate] = useState('2026-09-09');
   const [noticeOpen, setNoticeOpen] = useState(false);
   const notificationButtonRef = useRef<HTMLButtonElement | null>(null);
-  const [detailOpen, setDetailOpen] = useState(false);
+  const [detailState, setDetailState] = useState<'closed' | 'open' | 'closing'>('closed');
+  const detailPanel = useRef<HTMLElement>(null);
+  const [monthDirection, setMonthDirection] = useState<'previous' | 'next' | 'expand' | 'enter' | undefined>('enter');
+  useEffect(() => {
+    if (detailState !== 'closing') return;
+    // Wait for the actual transition, including a shortened reversal or no motion.
+    const transitions = detailPanel.current?.getAnimations?.() ?? [];
+    let cancelled = false;
+    Promise.allSettled(transitions.map((animation) => animation.finished)).then(() => {
+      if (!cancelled) setDetailState('closed');
+    });
+    return () => { cancelled = true; };
+  }, [detailState]);
   const [recordView, setRecordView] = useState<'mine' | 'partner'>('mine');
   const [availability, setAvailability] = useState<string[]>([]);
   const [availabilityByDate, setAvailabilityByDate] = usePersistentState<Record<string, string>>('availability', {});
@@ -1011,6 +1058,9 @@ function PairedWorkspaceApp({
     setScale(cloud.snapshot.viewPreference === 'month' ? 'month' : 'year');
   }, [cloud, setScale]);
   const changeScale = (nextScale: Scale) => {
+    if (scale === nextScale) return;
+    if (nextScale === 'month') document.querySelector('.calendar-toolbar')?.scrollIntoView?.({ block: 'nearest' });
+    setMonthDirection(nextScale === 'month' ? 'expand' : undefined);
     setScale(nextScale);
     if (cloudRepository) {
       void cloudRepository.saveViewPreference(nextScale).catch(() => undefined);
@@ -1204,6 +1254,7 @@ function PairedWorkspaceApp({
   }, [cloud.status, liveUpcoming, localUpcoming, month, year]);
 
   const moveMonth = (offset: number) => {
+    setMonthDirection(offset < 0 ? 'previous' : 'next');
     setAnchor((value) => new Date(value.getFullYear(), value.getMonth() + offset, 1));
   };
   const selectedDetail = {
@@ -1284,7 +1335,13 @@ function PairedWorkspaceApp({
     return () => { active = false; };
   }, [cloud, recordView, selectedDate]);
 
-  const openDetail = (date: string) => {
+  const detailOrigin = useRef<CSSProperties>({});
+  const openDetail = (date: string, source?: HTMLElement) => {
+    const rect = source?.getBoundingClientRect();
+    detailOrigin.current = rect ? {
+      '--source-x': `${rect.left + rect.width / 2}px`,
+      '--source-y': `${rect.top + rect.height / 2}px`,
+    } as CSSProperties : {};
     setSelectedDate(date);
     setRecordView('mine');
     setAvailability([]);
@@ -1300,9 +1357,19 @@ function PairedWorkspaceApp({
     setPhotoFiles([]);
     setPhotoFeedback('');
     setDetailPhotoPreview(null);
-    setDetailOpen(true);
+    setDetailState('open');
   };
-  const closeDetail = () => setDetailOpen(false);
+  const closeDetail = () => setDetailState('closing');
+  useEffect(() => {
+    if (detailState === 'closed' || detailPhotoPreview) return;
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.stopImmediatePropagation();
+      setDetailState('closing');
+    };
+    window.addEventListener('keydown', escape, true);
+    return () => window.removeEventListener('keydown', escape, true);
+  }, [detailState, detailPhotoPreview]);
   const respondToSelectedInvitation = async (response: InvitationResponse) => {
     const accepted = response.type === 'confirm' || response.type === 'accept-adjustment';
     if (!selectedInvitation) {
@@ -1400,8 +1467,10 @@ function PairedWorkspaceApp({
     setPhotos((value) => ({ ...value, [selectedDate]: (value[selectedDate] ?? selectedPhotos).filter((item) => item !== photo) }));
   };
   const goTo = (nextPage: Page) => {
+    if (page !== nextPage) setMonthDirection(nextPage === 'calendar' ? 'enter' : undefined);
+    if (page !== nextPage) window.scrollTo({ top: 0, behavior: 'instant' });
     setPage(nextPage);
-    setDetailOpen(false);
+    setDetailState('closed');
     setNoticeOpen(false);
   };
   const submitInvite = async () => {
@@ -1434,8 +1503,8 @@ function PairedWorkspaceApp({
   };
 
   return (
-    <div className="app-shell">
-      <aside className="sidebar">
+    <div className="app-shell" onClickCapture={(event) => acknowledgeClick(event.target)}>
+      <aside className="sidebar" inert={detailState !== 'closed'}>
         <a className="brand" href="#calendar" aria-label="返回首页"><img className="brand-mark-image" src="/assets/brand-mark-warm-v1.png" alt="" /><img className="brand-wordmark-image" src="/assets/brand-wordmark-warm-hd.png" alt="" /></a>
         <nav className="sidebar-nav" aria-label="主要导航">
           <NavItem icon="calendar" label="日历" active={page === 'calendar'} onClick={() => goTo('calendar')} />
@@ -1446,7 +1515,7 @@ function PairedWorkspaceApp({
         <p className="sidebar-note">把时间留给我们，也把已经发生的好事留在这里。</p>
       </aside>
 
-      <div className="main-area">
+      <div className="main-area" inert={detailState !== 'closed'}>
         <header className="topbar">
           <a className="mobile-brand brand" href="#calendar" aria-label="返回首页"><img className="mobile-brand-mark" src="/assets/mobile-brand-mark-warm-v1.png" alt="" /><img className="mobile-brand-wordmark" src="/assets/brand-wordmark-warm-hd.png" alt="" /></a>
           <button ref={notificationButtonRef} className="notification-button" type="button" aria-label="打开提醒" aria-expanded={noticeOpen} aria-controls="notice-panel" onClick={() => setNoticeOpen((value) => !value)}>
@@ -1485,7 +1554,7 @@ function PairedWorkspaceApp({
           </div>
         )}
 
-        {page === 'calendar' && <main className="workspace" id="calendar">
+        {page === 'calendar' && <main className="workspace" id="calendar" data-entering={monthDirection === 'enter' || undefined}>
           <header className="workspace-heading calendar-heading">
             <div className="type-lockup">
               <p className="calendar-kicker type-lockup-support">你们的共享空间</p>
@@ -1526,9 +1595,9 @@ function PairedWorkspaceApp({
 
               {scale === 'month' ? (
                 <>
-                  <div className="calendar-grid">
+                  <div className="calendar-grid" key={`${year}-${month}`} data-direction={monthDirection}>
                     {weekdays.map((weekday) => <span className="weekday" key={weekday}>{weekday}</span>)}
-                    {days.map((item) => {
+                    {days.map((item, index) => {
                       const mark = viewMarks[item.date];
                       return (
                         <button
@@ -1536,7 +1605,8 @@ function PairedWorkspaceApp({
                           type="button"
                           key={item.date}
                           disabled={item.muted}
-                          onClick={() => openDetail(item.date)}
+                          style={{ '--week': Math.floor(index / 7) } as CSSProperties}
+                          onClick={(event) => openDetail(item.date, event.currentTarget)}
                         >
                           <strong>{item.day}</strong>
                           {(mark?.label || todayDate === item.date) && <small>{mark?.label || '今天'}</small>}
@@ -1565,7 +1635,7 @@ function PairedWorkspaceApp({
               <div className="schedule-scroll-area">
                 <div className="schedule-list" id="upcoming-list" ref={upcomingListRef} tabIndex={0} role="region" aria-label="近期安排">
                   {displayedUpcoming.map((item) => (
-                      <button className="schedule-item" type="button" key={item.key} onClick={() => { setUpcomingOpen(false); openDetail(item.dateKey); }}>
+                      <button className="schedule-item" type="button" key={item.key} onClick={(event) => { setUpcomingOpen(false); openDetail(item.dateKey, event.currentTarget); }}>
                       <strong className="schedule-date">{item.date}</strong><span className="schedule-title">{item.title}</span><small className="schedule-meta">{item.meta}</small>
                     </button>
                   ))}
@@ -1621,16 +1691,16 @@ function PairedWorkspaceApp({
         />}
       </div>
 
-      <nav className="mobile-bottom-nav" aria-label="移动端主导航">
+      <nav inert={detailState !== 'closed'} className="mobile-bottom-nav" aria-label="移动端主导航">
         <NavItem icon="calendar" label="日历" active={page === 'calendar'} onClick={() => goTo('calendar')} />
         <NavItem icon="invite" label="邀请" active={page === 'invite'} onClick={() => goTo('invite')} />
         <NavItem icon="plans" label="安排" active={page === 'plans'} onClick={() => goTo('plans')} />
         <NavItem icon="me" label="我的" active={page === 'me'} onClick={() => goTo('me')} />
       </nav>
 
-      {detailOpen && (
+      {detailState !== 'closed' && (
         <>
-          <aside className="detail-panel open" role="dialog" aria-modal="true" aria-label="日期详情">
+          <aside ref={detailPanel} style={detailOrigin.current} className={`detail-panel ${detailState}`} inert={detailState === 'closing'} role="dialog" aria-modal="true" aria-label="日期详情">
             <header className="detail-header">
               <div><h2>{selectedDateLabel}</h2><p>当天安排与共同回忆</p></div>
               <button className="detail-close" type="button" aria-label="关闭日期详情" onClick={closeDetail}>×</button>
@@ -1830,10 +1900,124 @@ export function App() {
 }
 
 function NavItem({ icon, label, active = false, onClick }: { icon: 'calendar' | 'invite' | 'plans' | 'me'; label: string; active?: boolean; onClick?: () => void }) {
-  return <button className={`nav-item ${active ? 'active' : ''}`} type="button" onClick={onClick}><Icon name={icon} /><span>{label}</span></button>;
+  return <button data-nav={icon} className={`nav-item ${active ? 'active' : ''}`} type="button" onClick={onClick}><Icon name={icon} /><span>{label}</span></button>;
 }
 
 type InviteDraft = { date: string; time: string; activities: string[]; otherActivity: string; location: string; note: string };
+
+function InviteTime({ value, onChange }: { value: string; onChange: (time: string) => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [pending, setPending] = useState('');
+  const open = () => {
+    const panel = dialog.current!;
+    setPending(value || '18:00');
+    panel.showModal();
+    requestAnimationFrame(() => {
+      if (!panel.open) return;
+      const selected = panel.querySelectorAll<HTMLButtonElement>('[aria-pressed=true]');
+      selected.forEach(item => item.scrollIntoView({ block: 'center' }));
+      selected[0]?.focus({ preventScroll: true });
+    });
+  };
+  const choose = (time: string) => {
+    onChange(time);
+    dialog.current?.close();
+  };
+  const column = (hour: boolean) => {
+    const label = hour ? '小时' : '分钟';
+    const count = hour ? 24 : 60;
+    const current = hour ? pending.slice(0, 2) : pending.slice(3);
+    const select = (digits: string) => {
+      setPending(hour ? digits + pending.slice(2) : pending.slice(0, 3) + digits);
+    };
+    return <div className="time-column" role="group" aria-label={label}>
+      <span>{label}</span>
+      <div className="time-options">
+        {Array.from({ length: count }, (_, index) => {
+          const digits = String(index).padStart(2, '0');
+          return <button type="button" key={digits} aria-pressed={digits === current}
+            tabIndex={digits === current ? 0 : -1}
+            onClick={() => select(digits)}
+            onKeyDown={event => {
+              const next = event.key === 'ArrowDown' ? index + 1 : event.key === 'ArrowUp' ? index - 1
+                : event.key === 'Home' ? 0 : event.key === 'End' ? count - 1 : null;
+              if (next === null) return;
+              event.preventDefault();
+              const option = event.currentTarget.parentElement?.children[(next + count) % count] as HTMLButtonElement;
+              option.focus();
+              option.click();
+            }}>{digits}</button>;
+        })}
+      </div>
+    </div>;
+  };
+  return <div className="field">
+    <span>时间</span>
+    <button type="button" className="time-trigger" aria-haspopup="dialog" aria-label={`时间，${value || '选择时间'}`} onClick={open}>
+      <span key={value}>{value || '--:--'}</span><Icon name="clock" />
+    </button>
+    <dialog ref={dialog} className="date-picker time-picker" aria-label="选择邀请时间"
+      onClick={event => { if (event.target === event.currentTarget) dialog.current?.close(); }}>
+      <div className="date-paper">
+        <header><strong>选择时间</strong><output key={pending}>{pending}</output></header>
+        <div className="time-columns">{column(true)}{column(false)}</div>
+        <footer>
+          <button type="button" disabled={!value} onClick={() => choose('')}>清除</button>
+          <button type="button" onClick={() => dialog.current?.close()}>取消</button>
+          <button type="button" className="time-confirm" onClick={() => choose(pending)}>确定</button>
+        </footer>
+      </div>
+    </dialog>
+  </div>;
+}
+
+function InviteDate({ value, onChange }: { value: string; onChange: (date: string) => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [cursor, setCursor] = useState(() => new Date());
+  const year = cursor.getFullYear();
+  const month = cursor.getMonth();
+  const now = new Date();
+  const today = formatDate(now.getFullYear(), now.getMonth(), now.getDate());
+  const choose = (date: string) => {
+    onChange(date);
+    dialog.current?.close();
+  };
+  return (
+    <div className="field invite-date">
+      <span>日期</span>
+      <button type="button" className="date-trigger" aria-haspopup="dialog" aria-label={`日期，${value || '选择日期'}`} onClick={() => {
+        setCursor(value ? new Date(`${value}T00:00:00`) : new Date());
+        dialog.current?.showModal();
+      }}>
+        <span key={value}>{value ? formatInviteDateTime(value, '') : '选择日期'}</span><Icon name="calendar" />
+      </button>
+      <dialog ref={dialog} className="date-picker" aria-label="选择邀请日期" onClick={(event) => {
+        if (event.target === event.currentTarget) dialog.current?.close();
+      }}>
+        <div className="date-paper">
+          <header>
+            <button type="button" aria-label="上个月" onClick={() => setCursor(new Date(year, month - 1, 1))}><Icon name="arrow-left" /></button>
+            <strong aria-live="polite">{year}年{month + 1}月</strong>
+            <button type="button" aria-label="下个月" onClick={() => setCursor(new Date(year, month + 1, 1))}><Icon name="arrow-right" /></button>
+          </header>
+          <div className="date-days" key={`${year}-${month}`}>
+            {weekdays.map((day) => <span key={day}>{day}</span>)}
+            {getMonthDays(year, month).map((item, index) => item.muted ? <span key={index} /> : (
+              <button type="button" key={item.date} aria-label={item.date} aria-pressed={item.date === value}
+                aria-current={item.date === today ? 'date' : undefined} style={{ '--week': Math.floor(index / 7) } as CSSProperties}
+                onClick={() => choose(item.date)}>{item.day}</button>
+            ))}
+          </div>
+          <footer>
+            <button type="button" onClick={() => choose(today)}>今天</button>
+            <button type="button" disabled={!value} onClick={() => choose('')}>清除</button>
+            <button type="button" onClick={() => dialog.current?.close()}>取消</button>
+          </footer>
+        </div>
+      </dialog>
+    </div>
+  );
+}
 
 function InvitePage({ partnerName, draft, submitted, feedback, onChange, onSubmit, onReset, onBack }: {
   partnerName: string;
@@ -1862,8 +2046,8 @@ function InvitePage({ partnerName, draft, submitted, feedback, onChange, onSubmi
             <div className="invite-recipient-summary"><span className="contact-avatar">{partnerName.slice(0, 1)}</span><p><span>这份邀请会发给</span><strong>{partnerName}</strong></p></div>
             <InviteSection title="什么时候见面" copy="先约下一个舒服的时间，之后还可以再调整。">
               <div className="field-grid">
-                <label className="field">日期<input type="date" value={draft.date} onChange={(event) => onChange({ ...draft, date: event.target.value })} /></label>
-                <label className="field">时间<input type="time" value={draft.time} onChange={(event) => onChange({ ...draft, time: event.target.value })} /></label>
+                <InviteDate value={draft.date} onChange={(date) => onChange({ ...draft, date })} />
+                <InviteTime value={draft.time} onChange={(time) => onChange({ ...draft, time })} />
               </div>
             </InviteSection>
             <InviteSection title="去做什么" copy="可以多选、单选，也可以先不选。">
@@ -1872,7 +2056,7 @@ function InvitePage({ partnerName, draft, submitted, feedback, onChange, onSubmi
             </InviteSection>
             <InviteSection title="在哪里见面" copy="写下一个你们都容易找到的地方。"><label className="field">地点<input value={draft.location} placeholder="例如：南山书店附近的咖啡店" onChange={(event) => onChange({ ...draft, location: event.target.value })} /></label></InviteSection>
             <InviteSection title="留言" copy="一句轻松的话就好，不填写也可以。"><label className="field">留言<textarea value={draft.note} maxLength={120} placeholder="例如：最近天气很好，想和你一起走走。" onChange={(event) => onChange({ ...draft, note: event.target.value })} /></label></InviteSection>
-            <div className="invite-actions"><button className="secondary-button" type="button" onClick={onBack}>回到日历</button><button className="primary-button" type="submit">生成邀请</button></div>
+            <div className="invite-actions"><button className="secondary-button" type="button" onClick={onBack}>回到日历</button><button className="primary-button" type="submit"><span>生成邀请</span><Icon name="invite" /></button></div>
           </form> : <div className="invite-result">{feedback && <p className="invite-feedback" role="status">{feedback}</p>}<div className="success-banner"><i aria-hidden="true">✓</i><div><strong>邀请已经写好了</strong><span>把这张卡片交给对方，等一个回复。</span></div></div><article className="result-card" aria-label="已生成的邀请卡片"><div className="result-card-header"><div><h2>一起见面吧</h2><p>写给{partnerName}的邀请</p></div><span className="result-status"><i />等待回应</span></div><dl className="preview-list"><PreviewRow label="时间" value={dateText} /><PreviewRow label="去做什么" value={activityText} /><PreviewRow label="地点" value={draft.location || '未填写'} /><PreviewRow label="留言" value={draft.note || '没有留言'} /></dl><div className="result-actions"><button className="secondary-button" type="button" onClick={onBack}>回到日历</button><button className="primary-button" type="button" onClick={onReset}>再发起一份</button></div></article></div>}
         </section>
         <aside className="invite-preview"><h2>邀请预览</h2><p>填写时，这里会帮你记住这份邀请的样子。</p><div className="preview-note">一份好的邀请，不需要太多话。把时间和心意说清楚，就已经足够。</div><dl className="preview-list"><PreviewRow label="对象" value={partnerName} /><PreviewRow label="时间" value={dateText} /><PreviewRow label="去做什么" value={activityText} /><PreviewRow label="地点" value={draft.location || '还没有填写'} /><PreviewRow label="留言" value={draft.note || '还没有填写'} /></dl></aside>
@@ -1922,8 +2106,8 @@ export function PlansPage({ onOpenDate, items, partnerName }: { onOpenDate: (dat
     return () => { document.body.style.overflow = ''; };
   }, [selectedGroup]);
 
-  const PlanItem = ({ item }: { item: PlanViewItem }) => (
-    <article className="plan-item">
+  const renderPlanItem = (item: PlanViewItem) => (
+    <article className="plan-item" key={item.key}>
       <div className="plan-main">
         <span className="plan-date">{item.date}</span>
         <strong className="plan-title">{item.title}</strong>
@@ -1934,9 +2118,9 @@ export function PlansPage({ onOpenDate, items, partnerName }: { onOpenDate: (dat
     </article>
   );
 
-  const PlanGroup = ({ group, limit, modal = false }: { group: PlanGroupKey; limit?: number; modal?: boolean }) => {
+  const renderPlanGroup = (group: PlanGroupKey, modal = false) => {
     const list = grouped[group];
-    const visible = modal || limit === undefined ? list : list.slice(0, limit);
+    const visible = modal ? list : list.slice(0, 3);
     return (
       <section className={`plans-section plans-section-${group}${modal ? ' plans-section-modal' : ''}`} aria-label={planGroupCopy[group].title}>
         {!modal && (
@@ -1945,7 +2129,7 @@ export function PlansPage({ onOpenDate, items, partnerName }: { onOpenDate: (dat
             <span className="plans-count" aria-label={`${list.length} 项`}>{list.length}</span>
           </div>
         )}
-        {visible.length > 0 ? visible.map((item) => <PlanItem item={item} key={item.key} />) : <p className="plan-empty">{group === 'mine' ? '暂时没有需要回应的邀请。' : group === 'partner' ? '暂时没有等待对方回应的安排。' : group === 'confirmed' ? '还没有已经确定的安排。' : '还没有结束的安排。'}</p>}
+        {visible.length > 0 ? visible.map(renderPlanItem) : <p className="plan-empty">{group === 'mine' ? '暂时没有需要回应的邀请。' : group === 'partner' ? '暂时没有等待对方回应的安排。' : group === 'confirmed' ? '还没有已经确定的安排。' : '还没有结束的安排。'}</p>}
         {!modal && list.length > 3 && <button className="plans-view-all" type="button" onClick={() => setSelectedGroup(group)}>查看全部 <span>({list.length})</span></button>}
       </section>
     );
@@ -1956,10 +2140,10 @@ export function PlansPage({ onOpenDate, items, partnerName }: { onOpenDate: (dat
       <main className="workspace">
         <header className="workspace-heading"><div className="type-lockup"><p className="eyebrow type-lockup-eyebrow type-lockup-support">把已经约好的时间收在这里</p><h1 className="type-lockup-title">我的安排</h1><p className="workspace-copy type-lockup-copy type-lockup-support">先处理需要回应的邀请，再看看接下来已经确定的见面。</p></div><span className="connection-status"><i />共享空间已连接</span></header>
         <div className="plans-layout">
-          <PlanGroup group="mine" limit={3} />
-          <PlanGroup group="partner" limit={3} />
-          <PlanGroup group="confirmed" limit={3} />
-          <PlanGroup group="ended" limit={3} />
+          {renderPlanGroup('mine')}
+          {renderPlanGroup('partner')}
+          {renderPlanGroup('confirmed')}
+          {renderPlanGroup('ended')}
         </div>
       </main>
       {selectedGroup && (
@@ -1976,7 +2160,7 @@ export function PlansPage({ onOpenDate, items, partnerName }: { onOpenDate: (dat
               </div>
             </header>
             <div className="plans-browser-list">
-              <PlanGroup group={selectedGroup} modal />
+              {renderPlanGroup(selectedGroup, true)}
             </div>
           </section>
         </div>
@@ -2040,7 +2224,9 @@ export function MePage({ displayName, partnerName, email, records, canLeaveCoupl
     };
   }, [photoPreview, recordsOpen]);
 
+  const [entryType, setEntryType] = useState<RecordType>('plans');
   const openRecords = (type: RecordType) => {
+    setEntryType(type);
     setRecordsType(type);
     setRecordsPerson('mine');
     setRecordsSearch('');
@@ -2111,9 +2297,9 @@ export function MePage({ displayName, partnerName, email, records, canLeaveCoupl
         <section className="me-card" aria-labelledby="me-profile-title">
           <div className="me-profile"><span className="me-avatar" aria-hidden="true">{displayName.slice(0, 1)}</span><div><h2 id="me-profile-title">{displayName}</h2><p>和{partnerName}一起使用这个共享空间</p></div></div>
           <div className="me-stats" aria-label="共同记录统计">
-            <button className="me-stat" type="button" onClick={() => openRecords('plans')}><strong>{records.plans.length}</strong><span>共同安排</span></button>
-            <button className="me-stat" type="button" onClick={() => openRecords('notes')}><strong>{records.notes.mine.length}</strong><span>文字记录</span></button>
-            <button className="me-stat" type="button" onClick={() => openRecords('photos')}><strong>{records.photos.mine.length}</strong><span>照片回忆</span></button>
+            <button className="me-stat" type="button" data-record="plans" onClick={() => openRecords('plans')}><Icon name="calendar" /><strong>{records.plans.length}</strong><span>共同安排</span></button>
+            <button className="me-stat" type="button" data-record="notes" onClick={() => openRecords('notes')}><Icon name="edit" /><strong>{records.notes.mine.length}</strong><span>文字记录</span></button>
+            <button className="me-stat" type="button" data-record="photos" onClick={() => openRecords('photos')}><Icon name="photo" /><strong>{records.photos.mine.length}</strong><span>照片回忆</span></button>
           </div>
         </section>
 
@@ -2180,6 +2366,7 @@ export function MePage({ displayName, partnerName, email, records, canLeaveCoupl
         records={records}
         partnerName={partnerName}
         open={recordsOpen}
+        entryType={entryType}
         type={recordsType}
         person={recordsPerson}
         search={recordsSearch}
@@ -2193,13 +2380,14 @@ export function MePage({ displayName, partnerName, email, records, canLeaveCoupl
         onPhotoOpen={setPhotoPreview}
         onPhotoClose={() => setPhotoPreview(null)}
         onAdd={(value) => { setRecordsOpen(false); onOpenRecordEditor(value); }}
-        onOpenDate={(date) => { setPhotoPreview(null); setRecordsOpen(false); onOpenRecordDate(date, recordsPerson); }}
+        onOpenDate={(date) => { setPhotoPreview(null); onOpenRecordDate(date, recordsPerson); }}
       />
     </>
   );
 }
 
 function RecordsBrowser({
+  entryType,
   records,
   partnerName,
   open,
@@ -2221,6 +2409,7 @@ function RecordsBrowser({
   records: RecordsViewModel;
   partnerName: string;
   open: boolean;
+  entryType: RecordType;
   type: RecordType;
   person: RecordPerson;
   search: string;
@@ -2254,6 +2443,8 @@ function RecordsBrowser({
   return (
     <section
       className={`records-browser ${open ? 'open' : ''}`}
+      inert={!open}
+      data-entry={entryType}
       aria-hidden={!open}
       aria-label="记录浏览器"
       onClick={(event) => {
@@ -2280,7 +2471,7 @@ function RecordsBrowser({
             <button type="button" aria-pressed={person === 'partner'} onClick={() => onPersonChange('partner')}>{partnerName}</button>
           </div>
         </div>}
-        <div className="records-months" aria-live="polite">
+        <div key={`${type}-${person}`} className="records-months" aria-live="polite">
           {Object.entries(groups).map(([month, items], groupIndex) => (
             <details className="records-month" key={month} open={groupIndex === 0}>
               <summary><span>{month.slice(0, 4)}年{Number(month.slice(5))}月</span><span className="records-month-count">{items.length} 条</span></summary>
