@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
 import { usePersistentState } from './data';
 import { createCalendarMarks, createRecordsViewModel, type CalendarMark as ViewCalendarMark, type RecordsViewModel } from './viewModel';
 import { useCloudSnapshot } from './cloudBridge';
@@ -38,6 +38,11 @@ type LocalInvitation = {
 
 type RecordType = 'plans' | 'notes' | 'photos';
 type RecordPerson = 'mine' | 'partner';
+type RecordTransitionState = {
+  from: RecordPerson;
+  to: RecordPerson;
+  phase: 'exit' | 'enter' | 'settled';
+};
 type RecordItem = {
   date: string;
   title: string;
@@ -1020,6 +1025,39 @@ function PairedWorkspaceApp({
     return () => { cancelled = true; };
   }, [detailState]);
   const [recordView, setRecordView] = useState<'mine' | 'partner'>('mine');
+  const [recordViewDirection, setRecordViewDirection] = useState<'next' | 'previous'>('next');
+  const [recordTransition, setRecordTransition] = useState<RecordTransitionState | null>(null);
+  useEffect(() => {
+    if (!recordTransition) return;
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const phaseDuration = recordTransition.phase === 'exit'
+      ? 280
+      : recordTransition.phase === 'enter'
+        ? 900
+        : 64;
+    const timer = window.setTimeout(() => {
+      setRecordTransition((current) => {
+        if (!current || current !== recordTransition) return current;
+        if (current.phase === 'exit') return { ...current, phase: 'enter' };
+        if (current.phase === 'enter') return { ...current, phase: 'settled' };
+        return null;
+      });
+    }, reducedMotion ? 0 : phaseDuration);
+    return () => window.clearTimeout(timer);
+  }, [recordTransition]);
+  const canEditRecords = recordView === 'mine';
+  const changeRecordView = (nextView: 'mine' | 'partner') => {
+    if (nextView === recordView || recordTransition) return;
+    const previousView = recordView;
+    setRecordViewDirection(nextView === 'partner' ? 'next' : 'previous');
+    setRecordTransition({ from: previousView, to: nextView, phase: 'exit' });
+    setRecordView(nextView);
+    setNoteEditorOpen(false);
+    setPhotoEditorOpen(false);
+    setPhotoDraft([]);
+    setPhotoFiles([]);
+    setPhotoFeedback('');
+  };
   const [availability, setAvailability] = useState<string[]>([]);
   const [availabilityByDate, setAvailabilityByDate] = usePersistentState<Record<string, string>>('availability', {});
   const [availabilityEditorOpen, setAvailabilityEditorOpen] = useState(false);
@@ -1289,14 +1327,20 @@ function PairedWorkspaceApp({
   const selectedPartnerNote = cloud.status === 'ready'
     ? cloud.snapshot.dailyNotes.find((item) => item.date === selectedDate && item.ownerId !== cloud.identity)?.body
     : selectedDetail.partnerNote;
+  const selectedPhotosForView = (view: RecordPerson) => {
+    const stateKey = cloud.status === 'ready'
+      ? photoStateKey(selectedDate, cloud.identity, view)
+      : selectedDate;
+    return cloud.status === 'ready'
+      ? cloudPhotosLoaded[stateKey]
+        ? cloudPhotosByDate[stateKey] ?? []
+        : []
+      : photos[selectedDate] ?? selectedDetail.photos ?? [];
+  };
   const selectedPhotoKey = cloud.status === 'ready'
     ? photoStateKey(selectedDate, cloud.identity, recordView)
     : selectedDate;
-  const selectedPhotos = cloud.status === 'ready'
-    ? cloudPhotosLoaded[selectedPhotoKey]
-      ? cloudPhotosByDate[selectedPhotoKey] ?? []
-      : []
-    : photos[selectedDate] ?? selectedDetail.photos ?? [];
+  const selectedPhotos = selectedPhotosForView(recordView);
   const isPhotoUrl = (photo: string) => /^(blob:|data:image\/|https?:\/\/)/i.test(photo.trim());
   const selectedDateObject = new Date(`${selectedDate}T00:00:00`);
   const selectedDateLabel = `${selectedDateObject.getMonth() + 1}月${selectedDateObject.getDate()}日 · 星期${['日', '一', '二', '三', '四', '五', '六'][selectedDateObject.getDay()]}`;
@@ -1336,14 +1380,16 @@ function PairedWorkspaceApp({
   }, [cloud, recordView, selectedDate]);
 
   const detailOrigin = useRef<CSSProperties>({});
-  const openDetail = (date: string, source?: HTMLElement) => {
+  const openDetail = (date: string, source?: HTMLElement, view: 'mine' | 'partner' = 'mine') => {
     const rect = source?.getBoundingClientRect();
     detailOrigin.current = rect ? {
       '--source-x': `${rect.left + rect.width / 2}px`,
       '--source-y': `${rect.top + rect.height / 2}px`,
     } as CSSProperties : {};
     setSelectedDate(date);
-    setRecordView('mine');
+    setRecordTransition(null);
+    setRecordView(view);
+    setRecordViewDirection(view === 'partner' ? 'next' : 'previous');
     setAvailability([]);
     setAvailabilityEditorOpen(false);
     setAvailabilityFeedback('');
@@ -1407,6 +1453,7 @@ function PairedWorkspaceApp({
     }
   };
   const savePhotos = async () => {
+      if (!canEditRecords) return;
       if (photoFiles.length === 0) return;
       setPhotoFeedback('');
       if (cloud.status === 'ready') {
@@ -1450,6 +1497,7 @@ function PairedWorkspaceApp({
       setPhotoFiles([]);
     };
   const removePhoto = async (photo: string) => {
+    if (!canEditRecords) return;
     if (!window.confirm('确定删除这张照片吗？')) return;
     if (cloud.status === 'ready') {
       const stateKey = photoStateKey(selectedDate, cloud.identity, recordView);
@@ -1502,6 +1550,103 @@ function PairedWorkspaceApp({
     }
   };
 
+  const recordTransitionViews: RecordPerson[] = recordTransition?.phase === 'exit'
+    ? [recordTransition.from, recordTransition.to]
+    : [recordView];
+  const renderRecordLayers = (renderLayer: (view: RecordPerson) => ReactNode) => (
+    <div className="record-transition-stage" data-direction={recordViewDirection} data-phase={recordTransition?.phase ?? 'idle'}>
+      {recordTransitionViews.map((view) => {
+        const isOutgoing = recordTransition?.phase === 'exit' && view === recordTransition.from;
+        const isIncoming = recordTransition?.to === view;
+        const layerState = isOutgoing
+          ? 'is-exiting'
+          : isIncoming
+            ? recordTransition?.phase === 'enter'
+              ? 'is-entering'
+              : recordTransition?.phase === 'settled'
+                ? 'is-settled'
+                : 'is-waiting'
+            : '';
+        return (
+          <div
+            className={`record-transition-layer ${layerState}`}
+            key={view}
+            aria-hidden={Boolean(recordTransition) && !isIncoming}
+          >
+            {renderLayer(view)}
+          </div>
+        );
+      })}
+    </div>
+  );
+  const renderNoteLayer = (view: RecordPerson) => {
+    const note = view === 'mine' ? selectedNote : selectedPartnerNote;
+    return (
+      <>
+        <p className="note-preview" data-direction={recordTransition ? recordViewDirection : undefined} aria-live={view === recordView ? 'polite' : undefined}>
+          {note ?? (view === 'mine' ? '还没有添加文字记录' : '对方还没有添加文字记录')}
+        </p>
+        {view === 'mine' && (
+          <>
+            <button className="record-action" type="button" aria-expanded={noteEditorOpen} onClick={() => {
+              setNoteEditorOpen((value) => !value);
+              setNoteDraft(selectedNote ?? '');
+            }}><Icon name="edit" /><span>{noteEditorOpen ? '收起编辑' : '添加文字记录'}</span></button>
+            {noteEditorOpen && (
+              <form className="record-editor" onSubmit={async (event) => {
+                event.preventDefault();
+                const body = noteDraft.trim() || '还没有添加文字记录';
+                setNotes((value) => ({ ...value, [selectedDate]: body }));
+                setNoteEditorOpen(false);
+                if (cloudRepository) {
+                  const operation = noteDraft.trim()
+                    ? cloudRepository.saveDailyNote({ date: selectedDate, title: '文字记录', body })
+                    : cloudRepository.deleteDailyNote(selectedDate);
+                  try {
+                    await operation;
+                    await refreshCloud();
+                  } catch {
+                    setResponseFeedback('文字记录已保存在本地，但云端同步失败，请稍后重试');
+                  }
+                }
+              }}>
+                <div className="record-editor-meta"><p className="record-editor-hint">写下今天想留下的话</p><span className="record-editor-count">{noteDraft.length}/500</span></div>
+                <textarea value={noteDraft} maxLength={500} placeholder="例如：今天见面很开心，想把这份心情留在这里" onChange={(event) => setNoteDraft(event.target.value)} />
+                <div className="record-editor-actions"><button type="button" onClick={() => setNoteEditorOpen(false)}>取消</button><button type="submit">保存记录</button></div>
+              </form>
+            )}
+          </>
+        )}
+      </>
+    );
+  };
+  const renderPhotoLayer = (view: RecordPerson) => {
+    const photosForView = selectedPhotosForView(view);
+    return (
+      <>
+        <div className="detail-photo-content" data-direction={recordTransition ? recordViewDirection : undefined}>
+          {photosForView.length > 0 ? <div className="detail-photo-list" data-direction={recordTransition ? recordViewDirection : undefined}>{photosForView.map((photo, photoIndex) => <figure className="detail-photo-item" key={photo} style={{ '--record-delay': `${Math.min(photoIndex, 5) * 48}ms` } as CSSProperties}>
+            {isPhotoUrl(photo)
+              ? <button className="detail-photo-open" type="button" onClick={() => setDetailPhotoPreview(photo)}><img src={photo} alt="当天照片预览" loading="lazy" decoding="async" /></button>
+              : <span>{photo}</span>}
+            {view === 'mine' && <button className="detail-photo-delete" type="button" aria-label="删除当天照片" onClick={() => void removePhoto(photo)}>×</button>}
+          </figure>)}</div> : <p className="plan-empty">还没有添加照片</p>}
+        </div>
+        {view === 'mine' && <button className="record-action" type="button" aria-expanded={photoEditorOpen} onClick={() => { setPhotoEditorOpen((value) => !value); setPhotoDraft([]); setPhotoFiles([]); setPhotoFeedback(''); }}><Icon name="photo" /><span>添加照片</span></button>}
+        {view === 'mine' && photoEditorOpen && (
+          <div className="record-editor">
+            <p className="record-editor-hint">一次可以选择多张，保存后会出现在当天照片里。</p>
+            <label className="photo-picker-label" htmlFor="detail-photo-input"><Icon name="photo" /><span>选择照片</span></label>
+            <input id="detail-photo-input" className="photo-input" type="file" accept="image/*" multiple onChange={(event) => { const files = Array.from(event.target.files ?? []); setPhotoFiles(files); setPhotoDraft(files.map((file) => URL.createObjectURL(file))); setPhotoFeedback(''); }} />
+            {photoDraft.length > 0 && <div className="photo-selection">{photoDraft.map((photo) => <img src={photo} alt="待保存照片预览" key={photo} />)}</div>}
+            {photoFeedback && <p className="detail-action-feedback">{photoFeedback}</p>}
+            <div className="record-editor-actions"><button type="button" onClick={() => { setPhotoEditorOpen(false); setPhotoDraft([]); setPhotoFiles([]); setPhotoFeedback(''); }}>取消</button><button type="button" onClick={() => void savePhotos()}>保存照片</button></div>
+          </div>
+        )}
+      </>
+    );
+  };
+
   return (
     <div className="app-shell" onClickCapture={(event) => acknowledgeClick(event.target)}>
       <aside className="sidebar" inert={detailState !== 'closed'}>
@@ -1518,6 +1663,7 @@ function PairedWorkspaceApp({
       <div className="main-area" inert={detailState !== 'closed'}>
         <header className="topbar">
           <a className="mobile-brand brand" href="#calendar" aria-label="返回首页"><img className="mobile-brand-mark" src="/assets/mobile-brand-mark-warm-v1.png" alt="" /><img className="mobile-brand-wordmark" src="/assets/brand-wordmark-warm-hd.png" alt="" /></a>
+          {cloud.isPreview && <span className="local-preview-badge" role="status">本地演示数据 · 不同步线上</span>}
           <button ref={notificationButtonRef} className="notification-button" type="button" aria-label="打开提醒" aria-expanded={noticeOpen} aria-controls="notice-panel" onClick={() => setNoticeOpen((value) => !value)}>
             <Icon name="bell" />
             <i className="notification-dot" />
@@ -1662,14 +1808,18 @@ function PairedWorkspaceApp({
           partnerName={partnerName}
           email={email}
           records={viewRecords}
-          canLeaveCouple={!import.meta.env.DEV}
+          canEditAccount={!cloud.isPreview}
+          canSignOut={!cloud.isPreview}
+          canLeaveCouple={!cloud.isPreview && !import.meta.env.DEV}
           noticePreferences={noticePreferences}
           onToggleNotice={(key) => setNoticePreferences((value) => ({ ...value, [key]: !value[key] }))}
           onUpdateEmail={async (nextEmail) => {
+            if (cloud.isPreview) throw new Error('本地演示模式不会修改线上账号。');
             const { error } = await getSupabaseBrowserRuntime().client.auth.updateUser({ email: nextEmail.trim() });
             if (error) throw error;
           }}
           onUpdatePassword={async (currentPassword, newPassword) => {
+            if (cloud.isPreview) throw new Error('本地演示模式不会修改线上账号。');
             const { error } = await getSupabaseBrowserRuntime().client.auth.updateUser({
               current_password: currentPassword,
               password: newPassword,
@@ -1686,8 +1836,8 @@ function PairedWorkspaceApp({
             onUnpaired();
           }}
           onSignOut={onSignOut}
-          onOpenRecordEditor={(type) => { openDetail('2026-09-09'); if (type === 'notes') setNoteEditorOpen(true); else setPhotoEditorOpen(true); }}
-          onOpenRecordDate={(date, person) => { openDetail(date); setRecordView(person); }}
+          onOpenRecordEditor={(type) => { openDetail('2026-09-09', undefined, 'mine'); if (type === 'notes') setNoteEditorOpen(true); else setPhotoEditorOpen(true); }}
+          onOpenRecordDate={(date, person) => openDetail(date, undefined, person)}
         />}
       </div>
 
@@ -1797,62 +1947,14 @@ function PairedWorkspaceApp({
                 {availabilityFeedback && <p className="detail-action-feedback">{availabilityFeedback}</p>}
               </section>
               <section className="detail-block">
-                <div className="record-toolbar"><h3>文字记录</h3><div className="record-switcher" role="tablist" aria-label="切换记录查看对象">
-                  <button className={`record-switch ${recordView === 'mine' ? 'active' : ''}`} type="button" onClick={() => setRecordView('mine')}>我</button>
-                  <button className={`record-switch ${recordView === 'partner' ? 'active' : ''}`} type="button" onClick={() => setRecordView('partner')}>{partnerName}</button>
-                </div></div>
-                <p className="note-preview">{recordView === 'mine' ? (selectedNote ?? '还没有添加文字记录') : (selectedPartnerNote ?? '对方还没有添加文字记录')}</p>
-                {recordView === 'mine' && (
-                  <>
-                    <button className="record-action" type="button" aria-expanded={noteEditorOpen} onClick={() => {
-                      setNoteEditorOpen((value) => !value);
-                      setNoteDraft(selectedNote ?? '');
-                    }}><Icon name="edit" /><span>{noteEditorOpen ? '收起编辑' : '添加文字记录'}</span></button>
-                    {noteEditorOpen && (
-                      <form className="record-editor" onSubmit={async (event) => {
-                        event.preventDefault();
-                        const body = noteDraft.trim() || '还没有添加文字记录';
-                        setNotes((value) => ({ ...value, [selectedDate]: body }));
-                        setNoteEditorOpen(false);
-                        if (cloudRepository) {
-                          const operation = noteDraft.trim()
-                            ? cloudRepository.saveDailyNote({ date: selectedDate, title: '文字记录', body })
-                            : cloudRepository.deleteDailyNote(selectedDate);
-                          try {
-                            await operation;
-                            await refreshCloud();
-                          } catch {
-                            setResponseFeedback('文字记录已保存在本地，但云端同步失败，请稍后重试');
-                          }
-                        }
-                      }}>
-                        <div className="record-editor-meta"><p className="record-editor-hint">写下今天想留下的话</p><span className="record-editor-count">{noteDraft.length}/500</span></div>
-                        <textarea value={noteDraft} maxLength={500} placeholder="例如：今天见面很开心，想把这份心情留在这里" onChange={(event) => setNoteDraft(event.target.value)} />
-                        <div className="record-editor-actions"><button type="button" onClick={() => setNoteEditorOpen(false)}>取消</button><button type="submit">保存记录</button></div>
-                      </form>
-                    )}
-                  </>
-                )}
+                <div className="record-toolbar"><h3>文字记录</h3>
+                  <RecordSwitcher view={recordView} partnerName={partnerName} direction={recordViewDirection} disabled={Boolean(recordTransition)} onChange={changeRecordView} />
+                </div>
+                {renderRecordLayers(renderNoteLayer)}
               </section>
               <section className="detail-block">
                 <h3>当天的照片</h3>
-                {selectedPhotos.length > 0 ? <div className="detail-photo-list">{selectedPhotos.map((photo) => <figure className="detail-photo-item" key={photo}>
-                  {isPhotoUrl(photo)
-                    ? <button className="detail-photo-open" type="button" onClick={() => setDetailPhotoPreview(photo)}><img src={photo} alt="当天照片预览" loading="lazy" decoding="async" /></button>
-                    : <span>{photo}</span>}
-                  <button className="detail-photo-delete" type="button" aria-label="删除当天照片" onClick={() => void removePhoto(photo)}>×</button>
-                </figure>)}</div> : <p className="plan-empty">还没有添加照片</p>}
-                <button className="record-action" type="button" aria-expanded={photoEditorOpen} onClick={() => { setPhotoEditorOpen((value) => !value); setPhotoDraft([]); setPhotoFiles([]); setPhotoFeedback(''); }}><Icon name="photo" /><span>添加照片</span></button>
-                {photoEditorOpen && (
-                  <div className="record-editor">
-                    <p className="record-editor-hint">一次可以选择多张，保存后会出现在当天照片里。</p>
-                    <label className="photo-picker-label" htmlFor="detail-photo-input"><Icon name="photo" /><span>选择照片</span></label>
-                    <input id="detail-photo-input" className="photo-input" type="file" accept="image/*" multiple onChange={(event) => { const files = Array.from(event.target.files ?? []); setPhotoFiles(files); setPhotoDraft(files.map((file) => URL.createObjectURL(file))); setPhotoFeedback(''); }} />
-                    {photoDraft.length > 0 && <div className="photo-selection">{photoDraft.map((photo) => <img src={photo} alt="待保存照片预览" key={photo} />)}</div>}
-                    {photoFeedback && <p className="detail-action-feedback">{photoFeedback}</p>}
-                    <div className="record-editor-actions"><button type="button" onClick={() => { setPhotoEditorOpen(false); setPhotoDraft([]); setPhotoFiles([]); setPhotoFeedback(''); }}>取消</button><button type="button" onClick={() => void savePhotos()}>保存照片</button></div>
-                  </div>
-                )}
+                {renderRecordLayers(renderPhotoLayer)}
               </section>
             </div>
           </aside>
@@ -1866,8 +1968,9 @@ function PairedWorkspaceApp({
 
 export function App() {
   const [authView, setAuthView] = useState<AuthView>('login');
+  const previewMode = new URLSearchParams(window.location.search).get('preview');
   const [startupState, setStartupState] = useState<AuthStartupState>(() => {
-    if (new URLSearchParams(window.location.search).get('preview') === 'notifications') return 'workspace';
+    if (previewMode === 'notifications' || previewMode === 'calendar' || previewMode === 'isolated') return 'workspace';
     try {
       window.localStorage.removeItem('quietly-kept-remembered-email');
     } catch {
@@ -1890,6 +1993,9 @@ export function App() {
     setStartupState('auth');
   };
   const signOut = async () => {
+    if (previewMode === 'notifications' || previewMode === 'calendar' || previewMode === 'isolated') {
+      throw new Error('本地演示模式未连接线上账号。');
+    }
     const { error } = await getSupabaseBrowserRuntime().client.auth.signOut({ scope: 'local' });
     if (error) throw error;
     clearRememberedLogin();
@@ -2169,12 +2275,14 @@ export function PlansPage({ onOpenDate, items, partnerName }: { onOpenDate: (dat
   );
 }
 
-export function MePage({ displayName, partnerName, email, records, canLeaveCouple = true, noticePreferences, onToggleNotice, onUpdateEmail, onUpdatePassword, onLeaveCouple, onSignOut, onOpenRecordEditor, onOpenRecordDate }: {
+export function MePage({ displayName, partnerName, email, records, canLeaveCouple = true, canEditAccount = true, canSignOut = true, noticePreferences, onToggleNotice, onUpdateEmail, onUpdatePassword, onLeaveCouple, onSignOut, onOpenRecordEditor, onOpenRecordDate }: {
   displayName: string;
   partnerName: string;
   email: string;
   records: RecordsViewModel;
   canLeaveCouple?: boolean;
+  canEditAccount?: boolean;
+  canSignOut?: boolean;
   noticePreferences: { invite: boolean; changes: boolean };
   onToggleNotice: (key: 'invite' | 'changes') => void;
   onUpdateEmail: (email: string) => Promise<void>;
@@ -2187,6 +2295,7 @@ export function MePage({ displayName, partnerName, email, records, canLeaveCoupl
   const [recordsOpen, setRecordsOpen] = useState(false);
   const [recordsType, setRecordsType] = useState<RecordType>('notes');
   const [recordsPerson, setRecordsPerson] = useState<RecordPerson>('mine');
+  const [recordsPersonDirection, setRecordsPersonDirection] = useState<'next' | 'previous' | null>(null);
   const [recordsSearch, setRecordsSearch] = useState('');
   const [recordsVisibleLimit, setRecordsVisibleLimit] = useState(6);
   const [photoPreview, setPhotoPreview] = useState<RecordItem | null>(null);
@@ -2229,6 +2338,7 @@ export function MePage({ displayName, partnerName, email, records, canLeaveCoupl
     setEntryType(type);
     setRecordsType(type);
     setRecordsPerson('mine');
+    setRecordsPersonDirection(null);
     setRecordsSearch('');
     setRecordsVisibleLimit(6);
     setPhotoPreview(null);
@@ -2331,13 +2441,13 @@ export function MePage({ displayName, partnerName, email, records, canLeaveCoupl
               <div className="me-detail-line"><span>共享对象</span><strong>{partnerName}</strong></div>
             </div>
             <div className="me-subactions" aria-label="账号修改">
-              <button className="me-subaction" type="button" aria-expanded={editor === 'email'} onClick={() => { setEmailDraft(email); setAccountFeedback(null); setEditor(editor === 'email' ? null : 'email'); }}>修改邮箱</button>
+              <button className="me-subaction" type="button" disabled={!canEditAccount} aria-expanded={editor === 'email'} onClick={() => { setEmailDraft(email); setAccountFeedback(null); setEditor(editor === 'email' ? null : 'email'); }}>修改邮箱</button>
               {editor === 'email' && <form className="me-password-form" onSubmit={(event) => void saveEmail(event)}>
                 <label htmlFor="me-email-draft">新邮箱</label>
                 <input id="me-email-draft" type="email" value={emailDraft} placeholder="输入新的登录邮箱" onChange={(event) => setEmailDraft(event.target.value)} required />
                 <button className="me-password-submit" type="submit" disabled={accountBusy}>{accountBusy ? '正在提交…' : '发送验证邮件'}</button>
               </form>}
-              <button className="me-subaction" type="button" aria-expanded={editor === 'password'} onClick={() => { setAccountFeedback(null); setEditor(editor === 'password' ? null : 'password'); }}>修改密码</button>
+              <button className="me-subaction" type="button" disabled={!canEditAccount} aria-expanded={editor === 'password'} onClick={() => { setAccountFeedback(null); setEditor(editor === 'password' ? null : 'password'); }}>修改密码</button>
               {editor === 'password' && <form className="me-password-form" onSubmit={(event) => void savePassword(event)}>
                 <label htmlFor="me-current-password">当前密码</label>
                 <input id="me-current-password" type="password" autoComplete="current-password" value={passwordDraft.current} onChange={(event) => setPasswordDraft((value) => ({ ...value, current: event.target.value }))} required />
@@ -2357,7 +2467,7 @@ export function MePage({ displayName, partnerName, email, records, canLeaveCoupl
               <button className="me-action me-action-danger" type="button" disabled={accountBusy || !canLeaveCouple} onClick={() => void leaveCouple()}>{accountBusy ? '正在取消…' : '取消配对'}</button>
             </div>
           </div>}
-          <button className="me-action" type="button" disabled={accountBusy} onClick={() => void signOut()}>{accountBusy ? '正在退出…' : '退出登录'}</button>
+          <button className="me-action" type="button" disabled={accountBusy || !canSignOut} onClick={() => void signOut()}>{accountBusy ? '正在退出…' : '退出登录'}</button>
           {accountFeedback && <p className={`me-feedback ${accountFeedback.type}`} role={accountFeedback.type === 'error' ? 'alert' : 'status'}>{accountFeedback.text}</p>}
         </aside>
       </div>
@@ -2369,20 +2479,76 @@ export function MePage({ displayName, partnerName, email, records, canLeaveCoupl
         entryType={entryType}
         type={recordsType}
         person={recordsPerson}
+        personDirection={recordsPersonDirection}
         search={recordsSearch}
         visibleLimit={recordsVisibleLimit}
         photoPreview={photoPreview}
         onClose={() => setRecordsOpen(false)}
-        onTypeChange={(value) => { setRecordsType(value); setRecordsPerson('mine'); setRecordsVisibleLimit(6); setRecordsSearch(''); setPhotoPreview(null); }}
-        onPersonChange={(value) => { setRecordsPerson(value); setRecordsVisibleLimit(6); setPhotoPreview(null); }}
+        onTypeChange={(value) => { setRecordsType(value); setRecordsPerson('mine'); setRecordsPersonDirection(null); setRecordsVisibleLimit(6); setRecordsSearch(''); setPhotoPreview(null); }}
+        onPersonChange={(value) => {
+          if (value === recordsPerson) return;
+          setRecordsPersonDirection(value === 'partner' ? 'next' : 'previous');
+          setRecordsPerson(value);
+          setRecordsVisibleLimit(6);
+          setPhotoPreview(null);
+        }}
         onSearchChange={(value) => { setRecordsSearch(value); setRecordsVisibleLimit(6); }}
         onLoadMore={() => setRecordsVisibleLimit((value) => value + 6)}
         onPhotoOpen={setPhotoPreview}
         onPhotoClose={() => setPhotoPreview(null)}
-        onAdd={(value) => { setRecordsOpen(false); onOpenRecordEditor(value); }}
+        onAdd={(value) => { if (recordsPerson !== 'mine') return; setRecordsOpen(false); onOpenRecordEditor(value); }}
         onOpenDate={(date) => { setPhotoPreview(null); onOpenRecordDate(date, recordsPerson); }}
       />
     </>
+  );
+}
+
+function RecordSwitcher({
+  view,
+  partnerName,
+  direction,
+  disabled = false,
+  onChange,
+}: {
+  view: 'mine' | 'partner';
+  partnerName: string;
+  direction: 'next' | 'previous';
+  disabled?: boolean;
+  onChange: (value: 'mine' | 'partner') => void;
+}) {
+  const switcherRef = useRef<HTMLDivElement>(null);
+  const [indicator, setIndicator] = useState({ left: 7, width: 16 });
+  useLayoutEffect(() => {
+    const switcher = switcherRef.current;
+    if (!switcher) return;
+    const updateIndicator = () => {
+      const activeButton = switcher.querySelector<HTMLButtonElement>('[aria-pressed="true"]');
+      if (!activeButton) return;
+      const switcherBounds = switcher.getBoundingClientRect();
+      const buttonBounds = activeButton.getBoundingClientRect();
+      setIndicator({
+        left: buttonBounds.left - switcherBounds.left + 7,
+        width: Math.max(14, buttonBounds.width - 14),
+      });
+    };
+    updateIndicator();
+    window.addEventListener('resize', updateIndicator);
+    return () => window.removeEventListener('resize', updateIndicator);
+  }, [view, partnerName]);
+
+  return (
+    <div
+      ref={switcherRef}
+      className="record-switcher"
+      data-direction={direction}
+      role="tablist"
+      aria-label="切换记录查看对象"
+      style={{ '--indicator-left': `${indicator.left}px`, '--indicator-width': `${indicator.width}px` } as CSSProperties}
+    >
+      <span className="record-switch-indicator" aria-hidden="true" />
+      <button className={`record-switch ${view === 'mine' ? 'active' : ''}`} type="button" disabled={disabled} aria-pressed={view === 'mine'} onClick={() => onChange('mine')}>我</button>
+      <button className={`record-switch ${view === 'partner' ? 'active' : ''}`} type="button" disabled={disabled} aria-pressed={view === 'partner'} onClick={() => onChange('partner')}>{partnerName}</button>
+    </div>
   );
 }
 
@@ -2393,6 +2559,7 @@ function RecordsBrowser({
   open,
   type,
   person,
+  personDirection,
   search,
   visibleLimit,
   photoPreview,
@@ -2412,6 +2579,7 @@ function RecordsBrowser({
   entryType: RecordType;
   type: RecordType;
   person: RecordPerson;
+  personDirection: 'next' | 'previous' | null;
   search: string;
   visibleLimit: number;
   photoPreview: RecordItem | null;
@@ -2471,14 +2639,14 @@ function RecordsBrowser({
             <button type="button" aria-pressed={person === 'partner'} onClick={() => onPersonChange('partner')}>{partnerName}</button>
           </div>
         </div>}
-        <div key={`${type}-${person}`} className="records-months" aria-live="polite">
+        <div key={`${type}-${person}`} className="records-months" data-direction={personDirection ?? undefined} aria-live="polite">
           {Object.entries(groups).map(([month, items], groupIndex) => (
             <details className="records-month" key={month} open={groupIndex === 0}>
               <summary><span>{month.slice(0, 4)}年{Number(month.slice(5))}月</span><span className="records-month-count">{items.length} 条</span></summary>
               <div className="records-month-content">
-                {type === 'notes' && items.map((record) => <article className="records-note" key={`${record.date}-${record.title}`}><button className="records-date-link" type="button" onClick={() => onOpenDate(record.date)} aria-label={`打开${formatDateLabel(record.date)}当天详情`}><Icon name="calendar" /><time dateTime={record.date}>{formatDateLabel(record.date)}</time><span className="records-date-arrow" aria-hidden="true">›</span></button><p>{record.title}</p></article>)}
-                {type === 'plans' && items.map((record) => <article className="records-plan" key={`${record.date}-${record.title}`}><div className="records-plan-main"><button className="records-date-link" type="button" onClick={() => onOpenDate(record.date)} aria-label={`打开${formatDateLabel(record.date)}当天详情`}><Icon name="calendar" /><time dateTime={record.date}>{formatDateLabel(record.date)}</time><span className="records-date-arrow" aria-hidden="true">›</span></button><strong>{record.title}</strong><small>{record.detail}</small></div><span className={`plan-status${statusTone(record.status)}`}><i />{record.status}</span></article>)}
-                {type === 'photos' && <div className="records-photo-grid">{items.map((record, photoIndex) => <div className="records-photo-item" key={`${record.date}-${record.title}`}><button className="records-photo" type="button" onClick={() => onPhotoOpen(record)} aria-label={`${record.title}，打开照片预览`}><span className="records-photo-thumb" data-tone={photoIndex % 4}>{record.imageUrl && <img src={record.imageUrl} alt={`${record.title}照片缩略图`} loading={photoIndex < 6 ? 'eager' : 'lazy'} decoding="async" fetchPriority={photoIndex < 6 ? 'high' : 'auto'} />}<span>{record.date.slice(5).replace('-', '.')}</span></span><strong>{record.title}</strong></button><button className="records-date-link" type="button" onClick={() => onOpenDate(record.date)} aria-label={`打开${formatDateLabel(record.date)}当天详情`}><Icon name="calendar" /><time dateTime={record.date}>{formatDateLabel(record.date)}</time><span className="records-date-arrow" aria-hidden="true">›</span></button></div>)}</div>}
+                {type === 'notes' && items.map((record, recordIndex) => <article className="records-note" key={`${record.date}-${record.title}`} style={{ '--record-delay': `${Math.min(recordIndex, 5) * 55}ms` } as CSSProperties}><button className="records-date-link" type="button" onClick={() => onOpenDate(record.date)} aria-label={`打开${formatDateLabel(record.date)}当天详情`}><Icon name="calendar" /><time dateTime={record.date}>{formatDateLabel(record.date)}</time><span className="records-date-arrow" aria-hidden="true">›</span></button><p>{record.title}</p></article>)}
+                {type === 'plans' && items.map((record, recordIndex) => <article className="records-plan" key={`${record.date}-${record.title}`} style={{ '--record-delay': `${Math.min(recordIndex, 5) * 55}ms` } as CSSProperties}><div className="records-plan-main"><button className="records-date-link" type="button" onClick={() => onOpenDate(record.date)} aria-label={`打开${formatDateLabel(record.date)}当天详情`}><Icon name="calendar" /><time dateTime={record.date}>{formatDateLabel(record.date)}</time><span className="records-date-arrow" aria-hidden="true">›</span></button><strong>{record.title}</strong><small>{record.detail}</small></div><span className={`plan-status${statusTone(record.status)}`}><i />{record.status}</span></article>)}
+                {type === 'photos' && <div className="records-photo-grid">{items.map((record, photoIndex) => <div className="records-photo-item" key={`${record.date}-${record.title}`} style={{ '--record-delay': `${Math.min(photoIndex, 5) * 55}ms` } as CSSProperties}><button className="records-photo" type="button" onClick={() => onPhotoOpen(record)} aria-label={`${record.title}，打开照片预览`}><span className="records-photo-thumb" data-tone={photoIndex % 4}>{record.imageUrl && <img src={record.imageUrl} alt={`${record.title}照片缩略图`} loading={photoIndex < 6 ? 'eager' : 'lazy'} decoding="async" fetchPriority={photoIndex < 6 ? 'high' : 'auto'} />}<span>{record.date.slice(5).replace('-', '.')}</span></span><strong>{record.title}</strong></button><button className="records-date-link" type="button" onClick={() => onOpenDate(record.date)} aria-label={`打开${formatDateLabel(record.date)}当天详情`}><Icon name="calendar" /><time dateTime={record.date}>{formatDateLabel(record.date)}</time><span className="records-date-arrow" aria-hidden="true">›</span></button></div>)}</div>}
               </div>
             </details>
           ))}

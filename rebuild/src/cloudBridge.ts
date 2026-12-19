@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { Invitation, PartnerId } from '../../src/domain/models';
+import type { DailyNote, Invitation, PartnerId } from '../../src/domain/models';
 import type { BookingSnapshot } from '../../src/app/bookingSnapshot';
 import type { DateBookingRepository } from '../../src/app/bookingRepository';
-import type { PhotoRepository } from '../../src/storage/photoRepository';
+import type { PhotoRecord, PhotoRepository } from '../../src/storage/photoRepository';
 import { getSupabaseBrowserRuntime } from '../../src/lib/supabaseClient';
 import { createSupabaseBookingRepository } from '../../src/storage/supabaseBookingRepository';
 import { createSupabasePhotoRepository } from '../../src/storage/supabasePhotoRepository';
@@ -21,6 +21,7 @@ export type CloudSnapshotState =
       partnerName: string;
       repository: DateBookingRepository;
       photoRepository: PhotoRepository;
+      isPreview: boolean;
     }
   | { status: 'unavailable' };
 
@@ -80,6 +81,157 @@ const notificationPreviewRepository: DateBookingRepository = {
   subscribe: () => () => undefined,
 };
 
+function createIsolatedPreviewState() {
+  const now = new Date().toISOString();
+  const note = (ownerId: PartnerId, date: string, body: string): DailyNote => ({
+    ownerId,
+    date,
+    title: '文字记录',
+    body,
+    createdAt: now,
+    updatedAt: now,
+  });
+  const snapshot: BookingSnapshot = {
+    availability: [
+      { id: 'preview-availability-him', ownerId: 'him', date: '2026-09-09', periods: ['evening'], note: '', updatedAt: now },
+      { id: 'preview-availability-her', ownerId: 'her', date: '2026-09-09', periods: ['evening'], note: '', updatedAt: now },
+    ],
+    invitations: [
+      {
+        id: 'preview-records-dinner',
+        senderId: 'him',
+        recipientId: 'her',
+        date: '2026-09-09',
+        periods: ['evening'],
+        activity: ['一起吃晚餐'],
+        note: '去常去的那家小店',
+        status: 'confirmed',
+        createdAt: now,
+        updatedAt: now,
+        history: [{ id: 'preview-records-dinner-created', actorId: 'him', action: 'created', createdAt: now }],
+      },
+      {
+        id: 'preview-records-walk',
+        senderId: 'her',
+        recipientId: 'him',
+        date: '2026-09-18',
+        periods: ['afternoon'],
+        activity: ['沿着河边散步'],
+        note: '',
+        status: 'pending',
+        createdAt: now,
+        updatedAt: now,
+        history: [{ id: 'preview-records-walk-created', actorId: 'her', action: 'created', createdAt: now }],
+      },
+    ],
+    notifications: [],
+    dailyNotes: [
+      note('him', '2026-09-09', '晚饭后的风很舒服，回家路上还聊了好久。'),
+      note('her', '2026-09-09', '甜点分着吃刚刚好，下次还想再来。'),
+      note('him', '2026-09-18', '一起沿河边慢慢走，不赶时间。'),
+      note('her', '2026-09-24', '把今天的晚霞也留在这一页。'),
+    ],
+    viewPreference: 'month',
+  };
+  const repository: DateBookingRepository = {
+    load: async () => snapshot,
+    saveAvailability: async (input) => {
+      const existing = snapshot.availability.find((item) => item.date === input.date && item.ownerId === 'him');
+      if (existing) Object.assign(existing, { periods: input.periods, note: input.note, updatedAt: new Date().toISOString() });
+      else snapshot.availability.push({ id: `preview-availability-${input.date}`, ownerId: 'him', ...input, updatedAt: new Date().toISOString() });
+    },
+    createInvitation: async (input) => {
+      const id = `preview-invitation-${crypto.randomUUID()}`;
+      const createdAt = new Date().toISOString();
+      const { activities, ...invitationInput } = input;
+      snapshot.invitations.push({
+        id,
+        senderId: 'him',
+        recipientId: 'her',
+        ...invitationInput,
+        activity: activities,
+        status: 'pending',
+        createdAt,
+        updatedAt: createdAt,
+        history: [{ id: `${id}-created`, actorId: 'him', action: 'created', createdAt }],
+      });
+      return id;
+    },
+    respondToInvitation: async () => undefined,
+    markNotificationRead: async (id) => {
+      snapshot.notifications = snapshot.notifications.map((item) =>
+        item.id === id ? { ...item, readAt: new Date().toISOString() } : item,
+      );
+    },
+    saveDailyNote: async (input) => {
+      const existing = snapshot.dailyNotes.find((item) => item.date === input.date && item.ownerId === 'him');
+      if (existing) Object.assign(existing, { ...input, updatedAt: new Date().toISOString() });
+      else snapshot.dailyNotes.push(note('him', input.date, input.body));
+    },
+    deleteDailyNote: async (date) => {
+      snapshot.dailyNotes = snapshot.dailyNotes.filter((item) => !(item.date === date && item.ownerId === 'him'));
+    },
+    saveViewPreference: async (viewPreference) => { snapshot.viewPreference = viewPreference; },
+    subscribe: () => () => undefined,
+  };
+
+  const imageUrl = (background: string, accent: string) => `data:image/svg+xml,${encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 360"><rect width="480" height="360" fill="${background}"/><circle cx="360" cy="92" r="58" fill="${accent}" opacity=".7"/><path d="M0 282 Q95 208 185 268 T360 250 T520 270 V360 H0Z" fill="${accent}" opacity=".48"/><path d="M0 316 Q110 254 220 314 T480 300 V360 H0Z" fill="#fff" opacity=".35"/></svg>`,
+  )}`;
+  const photo = (id: string, ownerId: PartnerId, date: string, title: string, colors: [string, string], order: number): PhotoRecord => {
+    const blob = new Blob([imageUrl(...colors)], { type: 'image/svg+xml' });
+    return { id, ownerId, date, title, blob, thumbnail: blob, url: imageUrl(...colors), thumbnailUrl: imageUrl(...colors), createdAt: now, order };
+  };
+  const photos = [
+    photo('preview-photo-mine-1', 'him', '2026-09-09', '夜晚散步', ['#dce5e5', '#edb697'], 0),
+    photo('preview-photo-mine-2', 'him', '2026-09-24', '晚霞与街角', ['#ead8c9', '#e99b80'], 0),
+    photo('preview-photo-partner-1', 'her', '2026-09-09', '晚餐后的甜点', ['#e7d9e2', '#c7a6bd'], 0),
+    photo('preview-photo-partner-2', 'her', '2026-09-18', '河边的风景', ['#d6e1df', '#9cbdb4'], 0),
+  ];
+  const photoRepository: PhotoRepository = {
+    list: async (date, ownerId) => photos.filter((item) => item.date === date && (!ownerId || item.ownerId === ownerId)).sort((a, b) => a.order - b.order),
+    listAll: async () => [...photos].sort((a, b) => a.date.localeCompare(b.date) || a.order - b.order),
+    add: async (input) => {
+      const existing = photos.filter((item) => item.date === input.date && item.ownerId === 'him');
+      if (existing.length >= 30) throw new Error('每天最多保存 30 张照片');
+      const url = URL.createObjectURL(input.blob);
+      const record: PhotoRecord = {
+        id: `preview-photo-${crypto.randomUUID()}`,
+        ownerId: 'him',
+        date: input.date,
+        title: input.title.trim(),
+        blob: input.blob,
+        thumbnail: input.blob,
+        url,
+        thumbnailUrl: url,
+        createdAt: new Date().toISOString(),
+        order: existing.length,
+      };
+      photos.push(record);
+      return record;
+    },
+    updateTitle: async (id, title) => {
+      const item = photos.find((photoItem) => photoItem.id === id);
+      if (item) item.title = title.trim();
+    },
+    delete: async (id) => {
+      const index = photos.findIndex((item) => item.id === id);
+      if (index >= 0) {
+        const [item] = photos.splice(index, 1);
+        if (item.url?.startsWith('blob:')) URL.revokeObjectURL(item.url);
+      }
+    },
+    count: async (date) => photos.filter((item) => item.date === date).length,
+    countAll: async () => photos.length,
+  };
+
+  return {
+    snapshot,
+    repository,
+    photoRepository,
+  };
+}
+
 function isMissingCoupleContextFunction(error: { code: string; message: string }) {
   return error.code === 'PGRST202'
     || error.code === '42883'
@@ -87,7 +239,23 @@ function isMissingCoupleContextFunction(error: { code: string; message: string }
 }
 
 async function loadCloudSnapshot(): Promise<Exclude<CloudSnapshotState, { status: 'loading' }>> {
-  if (new URLSearchParams(window.location.search).get('preview') === 'notifications') {
+  const previewMode = new URLSearchParams(window.location.search).get('preview');
+  if (previewMode === 'isolated' || previewMode === 'calendar') {
+    const preview = createIsolatedPreviewState();
+    return {
+      status: 'ready',
+      snapshot: preview.snapshot,
+      identity: 'him',
+      displayName: '小雨',
+      email: 'preview@example.com',
+      partnerName: '林林',
+      repository: preview.repository,
+      photoRepository: preview.photoRepository,
+      isPreview: true,
+    };
+  }
+
+  if (previewMode === 'notifications') {
     return {
       status: 'ready',
       snapshot: notificationPreviewSnapshot,
@@ -97,6 +265,7 @@ async function loadCloudSnapshot(): Promise<Exclude<CloudSnapshotState, { status
       partnerName: '林林',
       repository: notificationPreviewRepository,
       photoRepository: createPhotoRepository('rebuild-notification-preview'),
+      isPreview: true,
     };
   }
 
@@ -186,6 +355,7 @@ async function loadCloudSnapshot(): Promise<Exclude<CloudSnapshotState, { status
       partnerName,
       repository,
       photoRepository,
+      isPreview: false,
     };
   } catch {
     return { status: 'unavailable' };
