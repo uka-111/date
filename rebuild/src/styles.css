@@ -522,10 +522,12 @@ h1 { margin: 0 0 12px; max-width: 680px; font-size: clamp(32px, 3.2vw, 43px); fo
 .records-person-row span { color: var(--muted); font-size: 12px; }
 .records-months { display: grid; }
 .records-month { border-bottom: 1px solid var(--line); }
-.records-month summary { display: flex; min-height: 54px; align-items: center; justify-content: space-between; gap: 12px; cursor: pointer; font-size: 14px; font-weight: 800; list-style: none; }
-.records-month summary::-webkit-details-marker { display: none; }
-.records-month summary::after { content: '＋'; color: var(--muted); font-size: 16px; font-weight: 400; }
-.records-month[open] summary::after { content: '－'; }
+.records-month-toggle { display: flex; width: 100%; min-height: 54px; align-items: center; gap: 12px; cursor: pointer; font-size: 14px; font-weight: 800; border: 0; padding: 0; color: inherit; background: transparent; }
+.records-month-toggle::after { content: ''; width: 16px; height: 16px; color: var(--muted); background: linear-gradient(currentColor 0 0) center / 9px 1px no-repeat, linear-gradient(currentColor 0 0) center / 1px 9px no-repeat; }
+.records-month-toggle[aria-expanded='true']::after { background-size: 9px 1px, 1px 0; transform: rotate(180deg); }
+.records-month-fold { height: auto; overflow: hidden; }
+.records-month-fold[aria-hidden='true'] { height: 0; }
+.records-month-clip { overflow: hidden; }
 .records-month-count { margin-left: auto; color: var(--muted); font-size: 11px; font-weight: 400; }
 .records-month-content { display: grid; gap: 10px; padding: 0 0 16px; }
 .records-note { display: grid; gap: 5px; border-left: 2px solid var(--memory); padding: 2px 12px; }
@@ -2431,6 +2433,8 @@ h1 { margin: 0 0 12px; max-width: 680px; font-size: clamp(32px, 3.2vw, 43px); fo
   .records-months[data-direction] .records-month:nth-child(n+4) { animation-delay: 220ms; }
   .records-months[data-direction='next'] :is(.records-note, .records-plan, .records-photo-item) { animation: record-row-next 570ms calc(55ms + var(--record-delay, 0ms)) var(--spring) both; }
   .records-months[data-direction='previous'] :is(.records-note, .records-plan, .records-photo-item) { animation: record-row-previous 570ms calc(55ms + var(--record-delay, 0ms)) var(--spring) both; }
+  .records-month-toggle::after { transition: transform 480ms var(--spring), background-size 300ms ease; }
+  .records-month-toggle[aria-expanded='true']::after { transform: rotate(180deg) scale(1.12); }
   @keyframes record-month-next { from { opacity: 0; translate: 20px 0; } 70% { opacity: 1; translate: -2px 0; } to { translate: 0 0; } }
   @keyframes record-month-previous { from { opacity: 0; translate: -20px 0; } 70% { opacity: 1; translate: 2px 0; } to { translate: 0 0; } }
   @keyframes record-row-next {

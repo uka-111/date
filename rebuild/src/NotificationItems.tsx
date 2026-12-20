@@ -3,15 +3,22 @@ import type { Invitation, PartnerId } from '../../src/domain/models';
 import type { NotificationRecord } from '../../src/storage/schema';
 import { canRespondToInvitation } from '../../src/domain/invitations';
 
-export function NotificationItems({ notifications, invitations, actorId, onOpen }: {
+type NotificationSource = {
   notifications: NotificationRecord[];
   invitations: Invitation[];
   actorId: PartnerId;
+};
+
+export function unreadNotifications({ notifications, invitations, actorId }: NotificationSource) {
+  return notifications.filter((item) => !item.readAt && item.recipientId === actorId
+    && invitations.some((invitation) => invitation.id === item.invitationId));
+}
+
+export function NotificationItems({ notifications, invitations, actorId, onOpen }: NotificationSource & {
   onOpen: (id: string, date: string) => void;
 }) {
   const [pressedId, setPressedId] = useState<string | null>(null);
-  const visible = notifications.filter((item) => !item.readAt && item.recipientId === actorId
-    && invitations.some((invitation) => invitation.id === item.invitationId));
+  const visible = unreadNotifications({ notifications, invitations, actorId });
   return <div className="notice-list" role="region" aria-label="提醒列表">
     {visible.map((notification) => {
       const invitation = invitations.find((item) => item.id === notification.invitationId);

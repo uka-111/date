@@ -7,7 +7,7 @@ import { canRespondToInvitation, type InvitationResponse } from '../../src/domai
 import { getSupabaseBrowserRuntime } from '../../src/lib/supabaseClient';
 import { loginErrorMessage } from '../../src/auth/loginErrorMessage';
 import type { PartnerId } from '../../src/domain/models';
-import { NotificationItems } from './NotificationItems';
+import { NotificationItems, unreadNotifications } from './NotificationItems';
 import { getInvitationPlanBucket, type PlanBucket } from './planGroups';
 import { photoOwnerForView, photoStateKey } from './photoView';
 import { PhotoViewer } from './PhotoViewer';
@@ -1125,6 +1125,9 @@ function PairedWorkspaceApp({
   const mergedAvailability = useMemo(() => ({ ...cloudAvailability, ...availabilityByDate }), [availabilityByDate, cloudAvailability]);
   const mergedNotes = useMemo(() => ({ ...cloudNotes, ...notes }), [cloudNotes, notes]);
   const cloudInvitations = useMemo(() => cloud.status === 'ready' ? cloud.snapshot.invitations : [], [cloud]);
+  const hasUnread = cloud.status === 'ready' && unreadNotifications({
+    notifications: cloud.snapshot.notifications, invitations: cloudInvitations, actorId: cloud.identity,
+  }).length > 0;
   const localOnlyInvitations = useMemo(
     () => localInvitations.filter((item) => !cloudInvitations.some((invitation) => invitation.date === item.date)),
     [cloudInvitations, localInvitations],
@@ -1666,7 +1669,7 @@ function PairedWorkspaceApp({
           {cloud.isPreview && <span className="local-preview-badge" role="status">本地演示数据 · 不同步线上</span>}
           <button ref={notificationButtonRef} className="notification-button" type="button" aria-label="打开提醒" aria-expanded={noticeOpen} aria-controls="notice-panel" onClick={() => setNoticeOpen((value) => !value)}>
             <Icon name="bell" />
-            <i className="notification-dot" />
+            {hasUnread && <i className="notification-dot" aria-hidden="true" />}
           </button>
         </header>
 
@@ -2220,7 +2223,7 @@ export function PlansPage({ onOpenDate, items, partnerName }: { onOpenDate: (dat
         <span className="plan-meta">{item.meta}</span>
         <span className={`plan-status ${item.tone}`}><i />{item.status}</span>
       </div>
-      <button className={`plan-action ${item.tone === 'pending' ? 'pending' : ''}`} type="button" aria-label={`查看${item.title}`} onClick={() => { setSelectedGroup(null); onOpenDate(item.dateKey); }} />
+      <button className={`plan-action ${item.tone === 'pending' ? 'pending' : ''}`} type="button" aria-label={`查看${item.title}`} onClick={() => onOpenDate(item.dateKey)} />
     </article>
   );
 
@@ -2552,6 +2555,107 @@ function RecordSwitcher({
   );
 }
 
+function RecordMonth({ month, count, initiallyOpen, children }: {
+  month: string;
+  count: number;
+  initiallyOpen: boolean;
+  children: ReactNode;
+}) {
+  const [expanded, setExpanded] = useState<boolean | null>(null);
+  const foldRef = useRef<HTMLDivElement>(null);
+  const lastOpen = useRef<boolean | null>(null);
+  const open = expanded ?? initiallyOpen;
+  useLayoutEffect(() => {
+    const fold = foldRef.current;
+    if (!fold) return;
+    if (lastOpen.current === null) {
+      lastOpen.current = open;
+      fold.style.height = open ? 'auto' : '0px';
+      return;
+    }
+    if (lastOpen.current === open) return;
+    lastOpen.current = open;
+
+    const content = fold.querySelector<HTMLElement>('.records-month-content');
+    if (!content) return;
+    const items = fold.querySelectorAll<HTMLElement>('.records-note, .records-plan, .records-photo-item');
+    if (typeof fold.animate !== 'function' || typeof Element.prototype.animate !== 'function') {
+      fold.style.height = open ? 'auto' : '0px';
+      items.forEach((item) => {
+        item.style.opacity = open ? '1' : '0';
+        item.style.transform = open ? 'none' : 'translateY(-12px) scale(.985)';
+      });
+      return;
+    }
+    const fromHeight = fold.getBoundingClientRect().height;
+    const oldHeight = fold.getAnimations().filter((animation) => animation.id === 'record-month-height');
+    oldHeight.forEach((animation) => animation.cancel());
+    fold.style.height = `${fromHeight}px`;
+
+    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const targetHeight = open ? content.scrollHeight : 0;
+    const heightAnimation = fold.animate(
+      [{ height: `${fromHeight}px` }, { height: `${targetHeight}px` }],
+      {
+        id: 'record-month-height',
+        duration: reduceMotion ? 180 : open ? 720 : 530,
+        easing: reduceMotion ? 'ease-out' : 'cubic-bezier(.4, 0, .2, 1)',
+        fill: 'both',
+      },
+    );
+    heightAnimation.onfinish = () => {
+      if (lastOpen.current !== open) return;
+      fold.style.height = open ? 'auto' : '0px';
+      heightAnimation.cancel();
+    };
+
+    items.forEach((item, index) => {
+      const current = getComputedStyle(item);
+      const fromOpacity = Number(current.opacity);
+      const fromTransform = current.transform === 'none' ? 'translateY(0) scale(1)' : current.transform;
+      const itemAnimations = item.getAnimations().filter((animation) => animation.id === 'record-month-item');
+      const isReversing = itemAnimations.length > 0;
+      itemAnimations.forEach((animation) => animation.cancel());
+      const frames = open ? [
+        {
+          opacity: isReversing ? fromOpacity : fromHeight === 0 ? 0 : fromOpacity,
+          transform: isReversing ? fromTransform : fromHeight === 0 ? 'translateY(16px) scale(.975)' : fromTransform,
+        },
+        { opacity: 1, transform: 'translateY(0) scale(1)' },
+      ] : [
+        { opacity: fromOpacity, transform: fromTransform },
+        { opacity: 0, transform: 'translateY(-12px) scale(.985)' },
+      ];
+      const itemAnimation = item.animate(frames, {
+        id: 'record-month-item',
+        duration: reduceMotion ? 150 : open ? 480 : 300,
+        delay: reduceMotion ? 0 : Math.min(index, 4) * (open ? 60 : 28),
+        easing: reduceMotion ? 'ease-out' : 'cubic-bezier(.4, 0, .2, 1)',
+        fill: 'both',
+      });
+      itemAnimation.onfinish = () => {
+        if (lastOpen.current !== open) return;
+        item.style.opacity = open ? '1' : '0';
+        item.style.transform = open ? 'none' : 'translateY(-12px) scale(.985)';
+        itemAnimation.cancel();
+      };
+    });
+  }, [open]);
+  return (
+    <div className="records-month" data-toggled={expanded !== null || undefined}>
+      <button type="button" className="records-month-toggle" aria-expanded={open} onClick={() => setExpanded(!open)}>
+        <span>{month.slice(0, 4)}年{Number(month.slice(5))}月</span>
+        <span className="records-month-count">{count} 条</span>
+      </button>
+      <div ref={foldRef} className="records-month-fold" inert={!open} aria-hidden={!open}>
+        <div className="records-month-clip">
+          <div className="records-month-content">{children}</div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function RecordsBrowser({
   entryType,
   records,
@@ -2641,14 +2745,11 @@ function RecordsBrowser({
         </div>}
         <div key={`${type}-${person}`} className="records-months" data-direction={personDirection ?? undefined} aria-live="polite">
           {Object.entries(groups).map(([month, items], groupIndex) => (
-            <details className="records-month" key={month} open={groupIndex === 0}>
-              <summary><span>{month.slice(0, 4)}年{Number(month.slice(5))}月</span><span className="records-month-count">{items.length} 条</span></summary>
-              <div className="records-month-content">
+            <RecordMonth key={month} month={month} count={items.length} initiallyOpen={groupIndex === 0}>
                 {type === 'notes' && items.map((record, recordIndex) => <article className="records-note" key={`${record.date}-${record.title}`} style={{ '--record-delay': `${Math.min(recordIndex, 5) * 55}ms` } as CSSProperties}><button className="records-date-link" type="button" onClick={() => onOpenDate(record.date)} aria-label={`打开${formatDateLabel(record.date)}当天详情`}><Icon name="calendar" /><time dateTime={record.date}>{formatDateLabel(record.date)}</time><span className="records-date-arrow" aria-hidden="true">›</span></button><p>{record.title}</p></article>)}
                 {type === 'plans' && items.map((record, recordIndex) => <article className="records-plan" key={`${record.date}-${record.title}`} style={{ '--record-delay': `${Math.min(recordIndex, 5) * 55}ms` } as CSSProperties}><div className="records-plan-main"><button className="records-date-link" type="button" onClick={() => onOpenDate(record.date)} aria-label={`打开${formatDateLabel(record.date)}当天详情`}><Icon name="calendar" /><time dateTime={record.date}>{formatDateLabel(record.date)}</time><span className="records-date-arrow" aria-hidden="true">›</span></button><strong>{record.title}</strong><small>{record.detail}</small></div><span className={`plan-status${statusTone(record.status)}`}><i />{record.status}</span></article>)}
                 {type === 'photos' && <div className="records-photo-grid">{items.map((record, photoIndex) => <div className="records-photo-item" key={`${record.date}-${record.title}`} style={{ '--record-delay': `${Math.min(photoIndex, 5) * 55}ms` } as CSSProperties}><button className="records-photo" type="button" onClick={() => onPhotoOpen(record)} aria-label={`${record.title}，打开照片预览`}><span className="records-photo-thumb" data-tone={photoIndex % 4}>{record.imageUrl && <img src={record.imageUrl} alt={`${record.title}照片缩略图`} loading={photoIndex < 6 ? 'eager' : 'lazy'} decoding="async" fetchPriority={photoIndex < 6 ? 'high' : 'auto'} />}<span>{record.date.slice(5).replace('-', '.')}</span></span><strong>{record.title}</strong></button><button className="records-date-link" type="button" onClick={() => onOpenDate(record.date)} aria-label={`打开${formatDateLabel(record.date)}当天详情`}><Icon name="calendar" /><time dateTime={record.date}>{formatDateLabel(record.date)}</time><span className="records-date-arrow" aria-hidden="true">›</span></button></div>)}</div>}
-              </div>
-            </details>
+            </RecordMonth>
           ))}
         </div>
         {filtered.length === 0 && <div className="records-empty">{source.length ? '没有找到符合条件的记录' : `还没有${recordName}`}</div>}
