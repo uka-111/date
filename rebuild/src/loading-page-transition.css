@@ -133,7 +133,7 @@
 
 .loading-page-transition-status {
   --ready-width: 272px;
-  scale: .75;
+  --status-scale: .75;
   position: relative;
   z-index: 5;
   top: auto;
@@ -151,10 +151,9 @@
   box-shadow: 0 12px 28px rgba(73, 113, 99, .13), inset 0 1px 0 rgba(255, 255, 255, .95);
   cursor: progress;
   isolation: isolate;
-  transform: none;
+  transform: scale(var(--status-scale));
   transition:
     width .72s cubic-bezier(.16, 1, .3, 1),
-    scale .48s ease,
     height .48s cubic-bezier(.2, .8, .2, 1),
     border-color .36s ease,
     background .36s ease,
@@ -181,7 +180,7 @@
 }
 
 .loading-page-transition.is-ready .loading-page-transition-status:active {
-  transform: scale(.96);
+  transform: scale(calc(var(--status-scale) * .96));
   background: #fdfcf7;
 }
 
@@ -325,7 +324,7 @@
   @container (max-width: 930px) {
     .loading-page-transition-status {
       margin-top: 1cqw;
-      scale: .69;
+      --status-scale: .69;
     }
   }
 }
