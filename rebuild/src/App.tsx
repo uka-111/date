@@ -11,6 +11,7 @@ import { NotificationItems, unreadNotifications } from './NotificationItems';
 import { getInvitationPlanBucket, type PlanBucket } from './planGroups';
 import { photoOwnerForView, photoStateKey } from './photoView';
 import { PhotoViewer } from './PhotoViewer';
+import { LoadingPageTransition } from './LoadingPageTransition';
 
 type Scale = 'month' | 'year';
 type Page = 'calendar' | 'invite' | 'plans' | 'me';
@@ -927,24 +928,32 @@ function WorkspaceApp({ onSignOut, onSessionMissing }: {
 }) {
   const { state: cloud, refresh: refreshCloud } = useCloudSnapshot();
   const [justUnpaired, setJustUnpaired] = useState(false);
+  const [entryTransition, setEntryTransition] = useState<'initial' | 'return' | null>('initial');
 
   useEffect(() => {
     if (cloud.status === 'signed_out') onSessionMissing();
   }, [cloud.status, onSessionMissing]);
 
-  if (cloud.status === 'loading' || cloud.status === 'signed_out') return <WorkspaceLoadingShell />;
+  if (cloud.status === 'loading' || cloud.status === 'signed_out') {
+    return <LoadingPageTransition ready={false} />;
+  }
   if (cloud.status === 'unavailable') return <main className="session-state"><div className="session-state-content"><p role="alert">暂时无法加载共享空间，请稍后重试。</p><button className="pairing-primary-button" type="button" onClick={() => void refreshCloud()}>重试</button></div></main>;
   if (cloud.status === 'unpaired') {
     return <PairingPage justUnpaired={justUnpaired} onRefresh={refreshCloud} onSignOut={onSignOut} />;
   }
 
   return (
-    <PairedWorkspaceApp
-      cloud={cloud}
-      refreshCloud={refreshCloud}
-      onSignOut={onSignOut}
-      onUnpaired={() => setJustUnpaired(true)}
-    />
+    <>
+      <PairedWorkspaceApp
+        cloud={cloud}
+        refreshCloud={refreshCloud}
+        covered={entryTransition !== null}
+        onReturnToLoading={() => setEntryTransition('return')}
+        onSignOut={onSignOut}
+        onUnpaired={() => setJustUnpaired(true)}
+      />
+      {entryTransition && <LoadingPageTransition ready reverse={entryTransition === 'return'} onComplete={() => setEntryTransition(null)} />}
+    </>
   );
 }
 
@@ -992,10 +1001,14 @@ function WorkspaceLoadingShell() {
 function PairedWorkspaceApp({
   cloud,
   refreshCloud,
+  covered,
+  onReturnToLoading,
   onSignOut,
   onUnpaired,
 }: {
   cloud: Extract<ReturnType<typeof useCloudSnapshot>['state'], { status: 'ready' }>;
+  covered: boolean;
+  onReturnToLoading: () => void;
   refreshCloud: () => Promise<void>;
   onSignOut: () => Promise<void>;
   onUnpaired: () => void;
@@ -1651,9 +1664,9 @@ function PairedWorkspaceApp({
   };
 
   return (
-    <div className="app-shell" onClickCapture={(event) => acknowledgeClick(event.target)}>
+    <div className="app-shell" inert={covered} onClickCapture={(event) => acknowledgeClick(event.target)}>
       <aside className="sidebar" inert={detailState !== 'closed'}>
-        <a className="brand" href="#calendar" aria-label="返回首页"><img className="brand-mark-image" src="/assets/brand-mark-warm-v1.png" alt="" /><img className="brand-wordmark-image" src="/assets/brand-wordmark-warm-hd.png" alt="" /></a>
+        <button className="brand" type="button" onClick={onReturnToLoading} aria-label="留一页给我们，返回加载页"><img className="brand-mark-image" src="/assets/brand-mark-warm-v1.png" alt="" /><img className="brand-wordmark-image" src="/assets/brand-wordmark-warm-hd.png" alt="" /></button>
         <nav className="sidebar-nav" aria-label="主要导航">
           <NavItem icon="calendar" label="日历" active={page === 'calendar'} onClick={() => goTo('calendar')} />
           <NavItem icon="invite" label="邀请" active={page === 'invite'} onClick={() => goTo('invite')} />
@@ -1665,7 +1678,7 @@ function PairedWorkspaceApp({
 
       <div className="main-area" inert={detailState !== 'closed'}>
         <header className="topbar">
-          <a className="mobile-brand brand" href="#calendar" aria-label="返回首页"><img className="mobile-brand-mark" src="/assets/mobile-brand-mark-warm-v1.png" alt="" /><img className="mobile-brand-wordmark" src="/assets/brand-wordmark-warm-hd.png" alt="" /></a>
+          <button className="mobile-brand brand" type="button" onClick={onReturnToLoading} aria-label="留一页给我们，返回加载页"><img className="mobile-brand-mark" src="/assets/mobile-brand-mark-warm-v1.png" alt="" /><img className="mobile-brand-wordmark" src="/assets/brand-wordmark-warm-hd.png" alt="" /></button>
           {cloud.isPreview && <span className="local-preview-badge" role="status">本地演示数据 · 不同步线上</span>}
           <button ref={notificationButtonRef} className="notification-button" type="button" aria-label="打开提醒" aria-expanded={noticeOpen} aria-controls="notice-panel" onClick={() => setNoticeOpen((value) => !value)}>
             <Icon name="bell" />
