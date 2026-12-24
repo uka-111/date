@@ -32,6 +32,7 @@ export function LoadingPageTransition({ ready, reverse = false, children, onComp
   const [imageReady, setImageReady] = useState(false);
   const [flipping, setFlipping] = useState(false);
   const [returning, setReturning] = useState(reverse);
+  const [statusExpanded, setStatusExpanded] = useState(() => ready && reverse);
   const [complete, setComplete] = useState(false);
 
   const finish = () => {
@@ -52,6 +53,24 @@ export function LoadingPageTransition({ ready, reverse = false, children, onComp
       document.removeEventListener('fullscreenchange', syncMode);
     };
   }, []);
+
+  useEffect(() => {
+    if (!ready) {
+      setStatusExpanded(false);
+      return;
+    }
+
+    if (reverse || prefersReducedMotion()) {
+      setStatusExpanded(true);
+      return;
+    }
+
+    // Paint the spinning state first so a ready-on-mount page can visibly
+    // expand from its circle instead of mounting directly as a long button.
+    setStatusExpanded(false);
+    const timer = window.setTimeout(() => setStatusExpanded(true), 100);
+    return () => window.clearTimeout(timer);
+  }, [ready, reverse]);
 
   useLayoutEffect(() => {
     const image = imageRef.current;
@@ -160,7 +179,7 @@ export function LoadingPageTransition({ ready, reverse = false, children, onComp
   }, [complete, flipping, returning, imageReady, ready]);
 
   return (
-    <div ref={stageRef} className={`loading-page-transition${ready ? ' is-ready' : ''}${complete ? ' is-complete' : ''}`} aria-busy={!ready}>
+    <div ref={stageRef} className={`loading-page-transition${statusExpanded ? ' is-ready' : ''}${complete ? ' is-complete' : ''}`} aria-busy={!ready}>
       <div className="loading-page-transition-content">{children}</div>
       {!complete && (
         <div className={`loading-page-transition-sheet${flipping || returning ? ' is-flipping' : ''}`}>
@@ -184,8 +203,8 @@ export function LoadingPageTransition({ ready, reverse = false, children, onComp
                 <button
                   className="loading-page-transition-status"
                   type="button"
-                  disabled={!ready || !imageReady || flipping || returning}
-                  aria-label={ready ? '共享空间已加载完成，点击进入' : '共享空间正在加载'}
+                  disabled={!statusExpanded || !imageReady || flipping || returning}
+                  aria-label={statusExpanded ? '共享空间已加载完成，点击进入' : '共享空间正在加载'}
                   onClick={() => setFlipping(true)}
                 >
                   <span className="loading-page-transition-mark" aria-hidden="true">
@@ -193,7 +212,7 @@ export function LoadingPageTransition({ ready, reverse = false, children, onComp
                     <span className="loading-page-transition-check" />
                   </span>
                   <span className="loading-page-transition-label" aria-live="polite">
-                    {ready ? 'LOADING COMPLETE' : 'LOADING'}
+                    {statusExpanded ? 'LOADING COMPLETE' : 'LOADING'}
                   </span>
                   <svg className="loading-page-transition-arrow" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
                     <path d="M2 8h11m-5-5 5 5-5 5" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
