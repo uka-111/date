@@ -111,7 +111,7 @@
   margin: 0;
   color: #394d49;
   font-family: YouYuan, "幼圆", "Microsoft YaHei UI", "PingFang SC", sans-serif;
-  font-size: clamp(28px, 3.2vw, 50px);
+  font-size: clamp(26px, 2.9vw, 45px);
   font-weight: 400;
   letter-spacing: .08em;
   line-height: 1.25;
@@ -133,7 +133,7 @@
 
 .loading-page-transition-status {
   --ready-width: 272px;
-  --status-scale: .75;
+  --status-scale: .68;
   position: relative;
   z-index: 5;
   top: auto;
@@ -141,7 +141,7 @@
   display: block;
   width: 58px;
   height: 58px;
-  margin-top: clamp(18px, 1.8vw, 24px);
+  margin-top: clamp(6px, .7vw, 10px);
   padding: 0;
   overflow: hidden;
   border: 1px solid rgba(104, 151, 136, .28);
@@ -313,18 +313,18 @@
   }
 
   .loading-page-transition-title {
-    font-size: min(3.2cqw, 50px);
+    font-size: min(2.9cqw, 45px);
     white-space: nowrap;
   }
 
   .loading-page-transition-status {
-    margin-top: min(1.5cqw, 22px);
+    margin-top: min(.7cqw, 10px);
   }
 
   @container (max-width: 930px) {
     .loading-page-transition-status {
-      margin-top: 1.2cqw;
-      --status-scale: .69;
+      margin-top: .7cqw;
+      --status-scale: .62;
     }
   }
 }
@@ -370,14 +370,14 @@
   }
 
   .loading-page-transition-title {
-    font-size: clamp(24px, 6.7vw, 32px);
+    font-size: clamp(22px, 6vw, 29px);
     letter-spacing: .06em;
     white-space: nowrap;
   }
 
   .loading-page-transition-status {
     --ready-width: min(252px, calc(100vw - 78px));
-    margin-top: 18px;
+    margin-top: 8px;
   }
 
   .loading-page-transition.is-ready .loading-page-transition-status {
