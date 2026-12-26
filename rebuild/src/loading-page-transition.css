@@ -141,7 +141,7 @@
   display: block;
   width: 58px;
   height: 58px;
-  margin-top: clamp(34px, 3.5vw, 46px);
+  margin-top: clamp(18px, 1.8vw, 24px);
   padding: 0;
   overflow: hidden;
   border: 1px solid rgba(104, 151, 136, .28);
@@ -318,12 +318,12 @@
   }
 
   .loading-page-transition-status {
-    margin-top: min(2.5cqw, 40px);
+    margin-top: min(1.5cqw, 22px);
   }
 
   @container (max-width: 930px) {
     .loading-page-transition-status {
-      margin-top: 1cqw;
+      margin-top: 1.2cqw;
       --status-scale: .69;
     }
   }
@@ -377,7 +377,7 @@
 
   .loading-page-transition-status {
     --ready-width: min(252px, calc(100vw - 78px));
-    margin-top: 42px;
+    margin-top: 18px;
   }
 
   .loading-page-transition.is-ready .loading-page-transition-status {
